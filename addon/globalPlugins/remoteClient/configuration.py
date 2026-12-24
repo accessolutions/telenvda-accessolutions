@@ -2,6 +2,7 @@ from io import StringIO
 import os
 import tempfile
 import time
+import threading
 import configobj
 from configobj import validate
 import globalVars
@@ -11,6 +12,16 @@ from logging import getLogger
 log = getLogger("remoteClient.configuration")
 
 readonly = globalVars.appArgs.secure or globalVars.appArgs.launcher
+
+#: Serializes ConfigObj writes: record_activity runs on the keyboard-hook thread and
+#: must not write the file at the same time as the main thread (corruption otherwise).
+_write_lock = threading.RLock()
+
+
+def _persist(config):
+	with _write_lock:
+		config.write()
+
 
 CONFIG_FILE_NAME = "teleNVDA.ini"
 DEFAULT_SERVER_HOST = "nvdaremote.accessolutions.fr"
@@ -366,7 +377,7 @@ def migrate_external_addon_settings():
 		_migrate_server_configuration(config)
 		if config["controlserver"].get("autoconnect"):
 			config["activity"]["last_activity_timestamp"] = 0.0
-		config.write()
+		_persist(config)
 		return True
 	return False
 
@@ -490,7 +501,7 @@ def get_config():
 		migrated = _migrate_server_configuration(_config) or migrated
 		if migrated and not readonly:
 			try:
-				_config.write()
+				_persist(_config)
 			except OSError:
 				# Do not keep the migration silent: if it cannot be persisted it will be
 				# replayed at every start, which is worth a trace.
@@ -540,7 +551,7 @@ def save_native_remote_state(original_enabled):
 	state["managed"] = True
 	state["original_enabled"] = bool(original_enabled)
 	state["restore_on_reactivation"] = False
-	get_config().write()
+	_persist(get_config())
 	return True
 
 
@@ -557,7 +568,7 @@ def mark_native_remote_for_reactivation():
 	if not state["managed"]:
 		return False
 	state["restore_on_reactivation"] = True
-	get_config().write()
+	_persist(get_config())
 	return True
 
 
@@ -569,7 +580,7 @@ def clear_native_remote_state():
 	state["managed"] = False
 	state["original_enabled"] = True
 	state["restore_on_reactivation"] = False
-	get_config().write()
+	_persist(get_config())
 	return True
 
 
@@ -587,7 +598,7 @@ def mark_native_remote_settings_imported():
 	if readonly:
 		return False
 	get_config()["native_remote"]["settings_imported"] = True
-	get_config().write()
+	_persist(get_config())
 	return True
 
 
@@ -598,7 +609,7 @@ def trust_certificate(address, fingerprint):
 	config = get_config()
 	config["trusted_certs"][socket_utils.hostport_to_address(address)] = fingerprint
 	if not readonly:
-		config.write()
+		_persist(config)
 	return True
 
 
@@ -616,7 +627,7 @@ def write_connection_to_config(address, transport_type="tcp"):
 		conf["connections"]["last_connected"].remove(address)
 	conf["connections"]["last_connected"].append(address)
 	if not readonly:
-		conf.write()
+		_persist(conf)
 
 
 def switch_saved_transport_to_https(address):
@@ -659,7 +670,7 @@ def _switch_saved_transport(address, new_transport, from_transports, from_tcp=Fa
 	if from_tcp:
 		section["port"] = int(port)
 	if not readonly:
-		get_config().write()
+		_persist(get_config())
 	return True
 
 
@@ -704,7 +715,7 @@ def write_key_to_config(key):
 	history = [item for item in get_key_history() if item != key]
 	history.insert(0, key)
 	conf["connections"]["key_history"] = history[: get_key_history_limit()]
-	conf.write()
+	_persist(conf)
 	return True
 
 
@@ -720,7 +731,7 @@ def record_activity():
 	now = time.time()
 	conf["activity"]["last_activity_timestamp"] = now
 	if now - _last_activity_write_time >= _MIN_ACTIVITY_WRITE_INTERVAL:
-		conf.write()
+		_persist(conf)
 		_last_activity_write_time = now
 
 
@@ -729,7 +740,7 @@ def flush_activity():
 	Should be called when the add-on terminates so recent activity is not lost."""
 	if readonly:
 		return
-	get_config().write()
+	_persist(get_config())
 
 
 def parse_inactivity_duration(value):
