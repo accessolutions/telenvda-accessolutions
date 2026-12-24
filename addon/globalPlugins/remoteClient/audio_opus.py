@@ -45,6 +45,7 @@ _ERROR_NAMES = {
 }
 
 _library: Any = None
+_library_lock = threading.Lock()
 
 
 class OpusUnavailableError(RuntimeError):
@@ -123,14 +124,17 @@ def _load_library() -> Any:
 	global _library
 	if _library is not None:
 		return _library
-	path = native_library_path()
-	if not path.is_file():
-		raise OpusUnavailableError(f"Opus DLL not found: {path}")
-	try:
-		_library = _configure_library(ctypes.CDLL(str(path)))
-	except (OSError, AttributeError) as error:
-		raise OpusUnavailableError(f"Unable to load Opus DLL {path}: {error}") from error
-	return _library
+	with _library_lock:
+		if _library is not None:
+			return _library
+		path = native_library_path()
+		if not path.is_file():
+			raise OpusUnavailableError(f"Opus DLL not found: {path}")
+		try:
+			_library = _configure_library(ctypes.CDLL(str(path)))
+		except (OSError, AttributeError) as error:
+			raise OpusUnavailableError(f"Unable to load Opus DLL {path}: {error}") from error
+		return _library
 
 
 def is_available() -> bool:
@@ -226,7 +230,10 @@ class OpusEncoder:
 	def set_bitrate(self, bitrate: int) -> None:
 		if bitrate <= 0:
 			raise ValueError("bitrate must be positive")
-		self._ctl(OPUS_SET_BITRATE_REQUEST, bitrate)
+		# Under the lock, like encode/close: this is called from the mixer thread while the
+		# main thread may close the encoder (use-after-free -> crash otherwise).
+		with self._lock:
+			self._ctl(OPUS_SET_BITRATE_REQUEST, bitrate)
 
 	def encode(self, pcm: bytes | bytearray | memoryview) -> bytes:
 		data = _pcm_bytes(pcm, self.frame_bytes)

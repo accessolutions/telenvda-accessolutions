@@ -328,19 +328,21 @@ class AudioShareManager:
 			mixer_arguments = {}
 		self._mixer = audio_capture.Mixer(self._on_mixed_block, **mixer_arguments)
 		self.whole_device = not audio_capture.is_process_capture_available()
+		self._stop_refresh.clear()
 		if self.whole_device:
 			# Before Windows 10 version 2004 there is no way to capture one program on
 			# its own. Everything the sound card plays is sent instead, which includes
 			# the voice of the screen reader running here.
 			self._mixer.add("system", audio_capture.SystemCapture)
+			follower = self._follow_whole_device
 		else:
-			self._stop_refresh.clear()
-			self._refresh = threading.Thread(
-				target=self._follow_sources,
-				name="audio_share_sources",
-				daemon=True,
-			)
-			self._refresh.start()
+			follower = self._follow_sources
+		self._refresh = threading.Thread(
+			target=follower,
+			name="audio_share_sources",
+			daemon=True,
+		)
+		self._refresh.start()
 		self._mixer.start()
 
 	def _stop_capture(self):
@@ -479,6 +481,34 @@ class AudioShareManager:
 				logger.exception("Unable to look at the applications playing sound")
 			if self._stop_refresh.wait(_REFRESH_INTERVAL):
 				return
+
+	def _follow_whole_device(self):
+		"""Watch the single whole-device capture and restart it if it stops on its own.
+
+		In this mode there is no per-application refresh, so without this a capture lost to
+		a device change (a Bluetooth headset dropping, an HDMI switch) would leave the
+		listener in silence for the rest of the session, with no message.
+		"""
+		restarts = 0
+		while not self._stop_refresh.is_set():
+			if self._stop_refresh.wait(_REFRESH_INTERVAL):
+				return
+			mixer = self._mixer
+			if mixer is None:
+				return
+			try:
+				if "system" in mixer.drop_dead():
+					if restarts >= _MAX_CAPTURE_RESTARTS:
+						logger.warning(
+							"Giving up on the whole-device capture after %d attempts",
+							_MAX_CAPTURE_RESTARTS,
+						)
+						return
+					restarts += 1
+					logger.warning("The whole-device capture stopped; restarting it (attempt %d)", restarts)
+					mixer.add("system", audio_capture.SystemCapture)
+			except Exception:
+				logger.exception("Unable to watch the whole-device capture")
 
 	def _refresh_sources(self):
 		mixer = self._mixer
