@@ -28,6 +28,9 @@ class Server:
 	#: A client that has not sent a valid channel password within this many seconds is
 	#: dropped, so idle or stalled connections cannot pile up (e.g. a slowloris attempt).
 	AUTH_TIMEOUT: int = 20
+	#: Invalid-join records older than this (seconds) are forgotten, so the dictionary
+	#: cannot grow without bound. Far beyond the longest ban (2**6 seconds).
+	INVALID_ATTEMPT_RETENTION: int = 3600
 	running: bool = False
 	port: int
 	password: str
@@ -107,6 +110,11 @@ class Server:
 				if not client.authenticated and now - client.connected_at > self.AUTH_TIMEOUT:
 					log.info("Dropping client %s which did not authenticate in time", client.id)
 					client.close()
+			for addr, attempt in list(self.invalid_join_attempts.items()):
+				if now - attempt.last_invalid_attempt_time > self.INVALID_ATTEMPT_RETENTION:
+					# Old entries are dropped so a client cycling through many source addresses
+					# cannot make this dictionary grow without bound.
+					del self.invalid_join_attempts[addr]
 			if time.monotonic() - self.last_ping_time >= self.PING_TIME:
 				if self.upnp:
 					self.upnp.addportmapping(
@@ -129,9 +137,19 @@ class Server:
 			log.info("New incoming connection from " + addr[0])
 		except (ssl.SSLError, socket.error, OSError):
 			return
-		client_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-		client = Client(server=self, socket=client_sock)
-		self.add_client(client)
+		try:
+			client_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+			client = Client(server=self, socket=client_sock)
+			self.add_client(client)
+		except (ssl.SSLError, socket.error, OSError):
+			# The peer may reset the connection between accept and setup (getpeername then
+			# raises). Keep the server loop alive instead of letting it die silently.
+			log.debug("Could not set up an incoming connection", exc_info=True)
+			try:
+				client_sock.close()
+			except OSError:
+				pass
+			return
 		log.info("Created client " + str(client.id))
 
 	def add_client(self, client):
