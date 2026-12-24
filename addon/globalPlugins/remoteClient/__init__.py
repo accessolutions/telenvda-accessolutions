@@ -920,7 +920,7 @@ class GlobalPlugin(_GlobalPlugin):
 		if thread.is_alive() and thread.ident is not None:
 			thread_id = getattr(thread, "native_id", None) or thread.ident
 			ctypes.windll.user32.PostThreadMessageW(thread_id, WM_QUIT, 0, 0)
-			thread.join()
+			thread.join(timeout=2)
 		self.mouse_hook_thread = None
 
 	def mouse_hook_callback(
@@ -964,6 +964,12 @@ class GlobalPlugin(_GlobalPlugin):
 				configuration.mark_native_remote_for_reactivation()
 		except addonHandler.AddonError:
 			pass
+		# Restore local control while the sessions are still alive: release held keys,
+		# unregister the lock-screen handler and stop the keyboard hook, and tear down a
+		# secure-desktop bridge if one is up. The asynchronous CLOSING handler can no longer
+		# do this once terminate() has run.
+		self._return_to_local_control(release_keys=True, stop_hook=True)
+		self.leave_secure_desktop()
 		self.disconnect()
 		self.local_machine.terminate()
 		self.local_machine = None
@@ -1584,20 +1590,23 @@ class GlobalPlugin(_GlobalPlugin):
 		VK_NONE key press is sent first so that the controlled computer records a key state
 		change instead of acting on the release.
 		"""
-		if not self._is_master_connected():
-			self.key_modifiers = set()
+		transport = self.master_transport
+		# Snapshot and clear the set first: the keyboard hook runs on another thread and may
+		# add or discard modifiers while we work, which would otherwise raise mid-iteration.
+		modifiers = set(self.key_modifiers)
+		self.key_modifiers = set()
+		if transport is None or not self._is_master_connected():
 			return
-		if self.key_modifiers and canModifiersPerformAction is not None:
+		if modifiers and canModifiersPerformAction is not None:
 			try:
-				generalized = KeyboardInputGesture._generalizeModifiers(self.key_modifiers)
+				generalized = KeyboardInputGesture._generalizeModifiers(modifiers)
 			except AttributeError:
 				generalized = None
 			if generalized is not None and canModifiersPerformAction(generalized):
-				self.master_transport.send(type="key", vk_code=VK_NONE, extended=False, pressed=True)
-				self.master_transport.send(type="key", vk_code=VK_NONE, extended=False, pressed=False)
-		for k in self.key_modifiers:
-			self.master_transport.send(type="key", vk_code=k[0], extended=k[1], pressed=False)
-		self.key_modifiers = set()
+				transport.send(type="key", vk_code=VK_NONE, extended=False, pressed=True)
+				transport.send(type="key", vk_code=VK_NONE, extended=False, pressed=False)
+		for k in modifiers:
+			transport.send(type="key", vk_code=k[0], extended=k[1], pressed=False)
 
 	def _clear_remote_key_state(self):
 		"""Forget keys which cannot be released after the remote endpoint disappeared."""
@@ -1622,7 +1631,7 @@ class GlobalPlugin(_GlobalPlugin):
 		if stop_hook and buildVersion.version_year < 2025:
 			if self.hook_thread is not None:
 				ctypes.windll.user32.PostThreadMessageW(self.hook_thread.ident, WM_QUIT, 0, 0)
-				self.hook_thread.join()
+				self.hook_thread.join(timeout=2)
 				self.hook_thread = None
 		if configuration.get_config()["ui"]["mute_when_controlling_local_machine"] and not self.muted:
 			self.local_machine.is_muted = True
@@ -2383,7 +2392,9 @@ class GlobalPlugin(_GlobalPlugin):
 			elif script in self.guestScripts:
 				wx.CallAfter(script, gesture)
 				return True
-		self.master_transport.send(type="key", **kwargs)
+		transport = self.master_transport
+		if transport is not None:
+			transport.send(type="key", **kwargs)
 		configuration.record_activity()
 		return True  # Don't pass it on
 
@@ -2434,6 +2445,10 @@ class GlobalPlugin(_GlobalPlugin):
 		"""function ran when entering a secure desktop."""
 		if self.slave_transport is None:
 			return
+		if self.sd_server is not None:
+			# A previous secure-desktop bridge was never torn down; do it now so its server,
+			# relay and threads are not leaked.
+			self.leave_secure_desktop()
 		if not os.path.exists(self.temp_location):
 			os.makedirs(self.temp_location)
 		channel = str(uuid.uuid4())
@@ -2464,17 +2479,21 @@ class GlobalPlugin(_GlobalPlugin):
 	def leave_secure_desktop(self):
 		if self.sd_server is None:
 			return  # Nothing to do
-		self.sd_bridge.disconnect()
-		self.sd_bridge = None
+		if self.sd_bridge is not None:
+			self.sd_bridge.disconnect()
+			self.sd_bridge = None
 		self.sd_server.close()
 		self.sd_server = None
-		self.sd_relay.close()
-		self.sd_relay = None
-		self.slave_transport.callback_manager.unregister_callback(
-			"msg_set_braille_info",
-			self.on_master_display_change,
-		)
-		self.slave_session.set_display_size()
+		if self.sd_relay is not None:
+			self.sd_relay.close()
+			self.sd_relay = None
+		if self.slave_transport is not None:
+			self.slave_transport.callback_manager.unregister_callback(
+				"msg_set_braille_info",
+				self.on_master_display_change,
+			)
+		if self.slave_session is not None:
+			self.slave_session.set_display_size()
 
 	def on_master_display_change(self, **kwargs):
 		self.sd_relay.send(type="set_display_size", sizes=self.slave_session.master_display_sizes)
@@ -2498,7 +2517,7 @@ class GlobalPlugin(_GlobalPlugin):
 			# timeout, though.
 			self.slave_transport.connected_event.wait(self.SD_CONNECT_BLOCK_TIMEOUT)
 		except Exception:
-			pass
+			log.exception("Could not connect to the secure desktop relay")
 
 	def verify_connect(self, con_info):
 		if self.is_connected() or self.connecting:
@@ -2713,13 +2732,15 @@ class GlobalPlugin(_GlobalPlugin):
 			elif script in self.guestScripts:
 				wx.CallAfter(script, gesture)
 				return False
-		self.master_transport.send(
-			type="key",
-			vk_code=vkCode,
-			scan_code=scanCode,
-			extended=extended,
-			pressed=pressed,
-		)
+		transport = self.master_transport
+		if transport is not None:
+			transport.send(
+				type="key",
+				vk_code=vkCode,
+				scan_code=scanCode,
+				extended=extended,
+				pressed=pressed,
+			)
 		configuration.record_activity()
 		return False
 
