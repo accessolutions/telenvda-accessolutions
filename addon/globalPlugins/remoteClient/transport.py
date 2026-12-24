@@ -198,6 +198,9 @@ class TCPTransport(Transport):
 		self.timeout = timeout
 		self.reconnector_thread = ConnectorThread(self)
 		self.insecure = insecure
+		#: When a certificate is trusted only because its fingerprint matched a pinned one,
+		#: this holds that fingerprint so the live certificate can be re-checked against it.
+		self._expected_fingerprint = None
 		self.encryption_key = encryption_key
 		self.encryption_hash = (
 			hashlib.sha256(encryption_key.encode("utf-8")).digest() if encryption_key else None
@@ -241,6 +244,7 @@ class TCPTransport(Transport):
 				and config["trusted_certs"][hostport_to_address(self.address)] == fingerprint
 			):
 				self.insecure = True
+				self._expected_fingerprint = fingerprint
 				return self.run()
 			self.last_fail_fingerprint = fingerprint
 			self._fire(TransportEvents.CERTIFICATE_AUTHENTICATION_FAILED)
@@ -257,6 +261,7 @@ class TCPTransport(Transport):
 			self._close_server_sock()
 			self._fire(TransportEvents.CONNECTION_FAILED)
 			raise
+		self._verify_pinned_certificate()
 		self.transport_connected()
 		self.queue_thread = threading.Thread(target=self.send_queue)
 		self.queue_thread.daemon = True
@@ -287,6 +292,22 @@ class TCPTransport(Transport):
 		self.connected_event.clear()
 		self._fire(TransportEvents.DISCONNECTED)
 		self._disconnect()
+
+	def _verify_pinned_certificate(self):
+		"""Reject a connection trusted by fingerprint whose live certificate changed."""
+		if not self.insecure or self._expected_fingerprint is None or self.server_sock is None:
+			return
+		try:
+			actual = hashlib.sha256(self.server_sock.getpeercert(True)).hexdigest().lower()
+		except Exception:
+			actual = None
+		if actual != self._expected_fingerprint:
+			self.insecure = False
+			self._expected_fingerprint = None
+			self.last_fail_fingerprint = actual
+			self._close_server_sock()
+			self._fire(TransportEvents.CERTIFICATE_AUTHENTICATION_FAILED)
+			raise ssl.SSLCertVerificationError("The pinned certificate did not match")
 
 	def _close_server_sock(self):
 		"""Drop the outbound socket of a failed attempt so it is not leaked."""
@@ -732,11 +753,23 @@ class WebSocketTransport(TCPTransport):
 			)
 			if fingerprint and trusted == fingerprint:
 				self.insecure = True
+				self._expected_fingerprint = fingerprint
 				return self.create_websocket()
 			self.last_fail_fingerprint = fingerprint
 			self._certificate_authentication_failed = True
 			self._fire(TransportEvents.CERTIFICATE_AUTHENTICATION_FAILED)
 			raise
+
+	def _websocket_fingerprint(self, ws):
+		try:
+			certificate_socket = getattr(ws, "sock", None)
+			if certificate_socket is not None and not isinstance(certificate_socket, ssl.SSLSocket):
+				certificate_socket = getattr(certificate_socket, "sock", None)
+			if certificate_socket:
+				return hashlib.sha256(certificate_socket.getpeercert(True)).hexdigest().lower()
+		except Exception:
+			return None
+		return None
 
 	def run(self):
 		self.closed = False
@@ -758,6 +791,16 @@ class WebSocketTransport(TCPTransport):
 			if not self._certificate_authentication_failed:
 				self._fire(TransportEvents.CONNECTION_FAILED)
 			raise
+		if self.insecure and self._expected_fingerprint is not None:
+			actual = self._websocket_fingerprint(self.websocket)
+			if actual != self._expected_fingerprint:
+				self.insecure = False
+				self._expected_fingerprint = None
+				self.last_fail_fingerprint = actual
+				self._disconnect()
+				self._certificate_authentication_failed = True
+				self._fire(TransportEvents.CERTIFICATE_AUTHENTICATION_FAILED)
+				raise ssl.SSLCertVerificationError("The pinned certificate did not match")
 		self.transport_connected()
 		while self.websocket is not None and not self.closed:
 			try:
@@ -975,7 +1018,24 @@ class HTTPSTransport(TCPTransport):
 			)
 			if fingerprint and trusted == fingerprint:
 				self.insecure = True
-				return self._open_http_connection()
+				self._expected_fingerprint = fingerprint
+				connection = self._open_http_connection()
+				try:
+					actual = https_connection.peer_certificate_fingerprint(connection)
+				except Exception:
+					actual = None
+				if actual != self._expected_fingerprint:
+					self.insecure = False
+					self._expected_fingerprint = None
+					self.last_fail_fingerprint = actual
+					try:
+						connection.close()
+					except Exception:
+						pass
+					self._certificate_authentication_failed = True
+					self._fire(TransportEvents.CERTIFICATE_AUTHENTICATION_FAILED)
+					raise ssl.SSLCertVerificationError("The pinned certificate did not match")
+				return connection
 			self.last_fail_fingerprint = fingerprint
 			self._certificate_authentication_failed = True
 			self._fire(TransportEvents.CERTIFICATE_AUTHENTICATION_FAILED)
