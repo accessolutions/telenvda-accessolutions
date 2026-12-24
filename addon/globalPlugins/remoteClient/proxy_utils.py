@@ -333,6 +333,47 @@ def resolve_for_url(settings, url):
 	return resolved
 
 
+#: URLs whose automatic detection is running in the background (see resolve_for_url_soon).
+_background_detections = set()
+_background_lock = threading.Lock()
+
+
+def resolve_for_url_soon(settings, url):
+	"""Like resolve_for_url, but never blocks the caller on automatic detection.
+
+	Automatic detection (WPAD/PAC) can take several seconds; run on NVDA's single main
+	thread it freezes the screen reader. When the answer for this URL is not cached yet,
+	the detection is started in the background and a direct route is returned for now;
+	the next connection attempt (the connector keeps retrying) picks up the cached answer.
+	"""
+	if not settings.auto_detect:
+		# No WPAD/PAC lookup on this path, so it does not block: resolve normally.
+		return resolve_for_url(settings, url)
+	cached = _cached(url)
+	if cached is not None:
+		return cached
+	_start_background_detection(settings, url)
+	return ProxySettings(use_environment=False)
+
+
+def _start_background_detection(settings, url):
+	with _background_lock:
+		if url in _background_detections:
+			return
+		_background_detections.add(url)
+
+	def worker():
+		try:
+			resolve_for_url(settings, url)
+		except Exception:
+			log.debug("Background proxy detection failed for %s", url, exc_info=True)
+		finally:
+			with _background_lock:
+				_background_detections.discard(url)
+
+	threading.Thread(target=worker, name="TeleNVDA proxy detection", daemon=True).start()
+
+
 def _detect(settings, url):
 	"""Ask Windows, then the environment, then the memory. Returns (settings, failed)."""
 	detected = None

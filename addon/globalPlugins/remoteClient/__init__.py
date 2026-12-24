@@ -224,10 +224,6 @@ class GlobalPlugin(_GlobalPlugin):
 		self.slave_transport = None
 		#: Per role, the transports still to try once TCP could not reach the relay.
 		self._transport_fallbacks = {}
-		#: Cached "does a proxy apply" answers, and URLs whose detection is running, so the
-		#: blocking proxy detection is done off the main thread (see _tcp_fallback_applies).
-		self._proxy_route_cache = {}
-		self._proxy_route_pending = set()
 		self.server = None
 		self.hook_thread = None
 		self.mouse_hook_thread = None
@@ -2099,35 +2095,11 @@ class GlobalPlugin(_GlobalPlugin):
 			return True
 		fallback_host, fallback_port = self._fallback_address(transport.address)
 		url = ws_protocol.websocket_url(fallback_host, fallback_port)
-		cached = self._proxy_route_cache.get(url)
-		if cached is not None:
-			return cached
-		# Resolving a proxy can block for many seconds (WPAD/PAC lookups). This runs on the
-		# main thread, so never do it here: detect in the background and let a later retry
-		# (the reconnector keeps trying) use the cached answer. Skip the fallback meanwhile.
-		self._start_proxy_route_detection(url)
-		return False
-
-	def _start_proxy_route_detection(self, url):
-		if url in self._proxy_route_pending:
-			return
-		self._proxy_route_pending.add(url)
-		config = configuration.get_config()
-
-		def worker():
-			try:
-				route = proxy_utils.resolve_for_url(proxy_utils.from_config(config), url)
-				enabled = bool(route.enabled)
-			except Exception:
-				log.debug("Unable to tell whether a proxy applies to %s", url, exc_info=True)
-				enabled = False
-			wx.CallAfter(self._store_proxy_route, url, enabled)
-
-		threading.Thread(target=worker, name="TeleNVDA proxy detection", daemon=True).start()
-
-	def _store_proxy_route(self, url, enabled):
-		self._proxy_route_cache[url] = enabled
-		self._proxy_route_pending.discard(url)
+		# resolve_for_url_soon never blocks: on the main thread a WPAD/PAC lookup would freeze
+		# NVDA. Until the background detection has an answer it reports no proxy, so the
+		# fallback is simply skipped this round; the reconnector retries with the cached answer.
+		route = proxy_utils.resolve_for_url_soon(proxy_utils.from_config(configuration.get_config()), url)
+		return bool(route.enabled)
 
 	def _try_transport_fallback(self, role):
 		"""Reconnect over the next transport of the chain when TCP has failed. Returns whether it did.

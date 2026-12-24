@@ -1517,7 +1517,9 @@ def create_https_relay_transport(address, preference=https_version.AUTO, **kwarg
 	"""Create the HTTPS relay transport selected for this server and proxy route."""
 	v1_path = kwargs.pop("https_path", https_protocol.DEFAULT_PATH)
 	v2_path = kwargs.pop("https_path_v2", https_protocol.DEFAULT_PATH_V2)
-	proxy_settings = proxy_utils.resolve_for_url(
+	# resolve_for_url_soon (not resolve_for_url) because this runs on NVDA's main thread
+	# at connect time: a WPAD/PAC lookup here would freeze the screen reader.
+	proxy_settings = proxy_utils.resolve_for_url_soon(
 		proxy_utils.from_config(configuration.get_config()),
 		https_protocol.https_url(address[0], address[1], v2_path),
 	)

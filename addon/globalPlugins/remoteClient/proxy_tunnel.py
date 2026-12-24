@@ -121,7 +121,9 @@ def _drain_chunked_body(sock):
 					return
 		remaining = size + 2  # The chunk data is followed by its own CRLF.
 		while remaining > 0:
-			chunk = sock.recv(min(_BODY_CHUNK_BYTES, remaining))
+			if drained >= _MAX_DRAIN_BYTES:
+				return
+			chunk = sock.recv(min(_BODY_CHUNK_BYTES, remaining, _MAX_DRAIN_BYTES - drained))
 			if not chunk:
 				return
 			remaining -= len(chunk)
