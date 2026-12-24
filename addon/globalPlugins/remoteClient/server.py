@@ -83,7 +83,16 @@ class Server:
 				if sock is self.server_socket or sock is self.server_socket6:
 					self.accept_new_connection(sock)
 					continue
-				self.clients[sock].handle_data()
+				client = self.clients.get(sock)
+				if client is None:
+					# An earlier client handled in this same batch may already have closed
+					# this one; its socket is no longer registered.
+					continue
+				try:
+					client.handle_data()
+				except Exception:
+					log.exception("Unhandled error handling client data; dropping the client")
+					client.close()
 			if time.monotonic() - self.last_ping_time >= self.PING_TIME:
 				if self.upnp:
 					self.upnp.addportmapping(
@@ -95,7 +104,7 @@ class Server:
 						"",
 						3600,
 					)
-				for client in self.clients.values():
+				for client in list(self.clients.values()):
 					if client.authenticated:
 						client.send(type="ping")
 				self.last_ping_time = time.monotonic()
@@ -132,8 +141,9 @@ class Server:
 				return
 
 	def remove_client(self, client):
-		del self.clients[client.socket]
-		self.client_sockets.remove(client.socket)
+		self.clients.pop(client.socket, None)
+		if client.socket in self.client_sockets:
+			self.client_sockets.remove(client.socket)
 
 	def client_disconnected(self, client):
 		self.remove_client(client)
@@ -197,6 +207,12 @@ class Client:
 			except ValueError:
 				self.close()
 				return
+			except Exception:
+				# Any other error handling one client's message must stay contained to that
+				# client and never reach the server's main loop.
+				log.exception("Error processing a message from client %s", self.id)
+				self.close()
+				return
 		self.buffer += data
 
 	def parse(self, line):
@@ -221,7 +237,9 @@ class Client:
 			self.server.invalid_join_attempts[self.addr].last_invalid_attempt_time = time.monotonic()
 			self.server.invalid_join_attempts[self.addr].attempts += 1
 			self.send(type="error", message="incorrect_password")
-			log.info("Client " + str(self.id) + " rejected due to wrong password. Password used: " + password)
+			# Never log the attempted password: it is a secret, and a missing "channel"
+			# field makes it None, which used to crash the whole server on string concat.
+			log.info("Client %s rejected due to an incorrect channel password.", self.id)
 			self.close()
 			return
 		elif self.addr in self.server.invalid_join_attempts:
@@ -247,7 +265,13 @@ class Client:
 		self.protocol_version = version
 
 	def close(self):
-		self.socket.close()
+		if getattr(self, "_closed", False):
+			return
+		self._closed = True
+		try:
+			self.socket.close()
+		except Exception:
+			pass
 		self.server.client_disconnected(self)
 
 	def send(self, type, origin=None, clients=None, client=None, **kwargs):
@@ -268,7 +292,7 @@ class Client:
 	def send_to_others(self, origin=None, **obj):
 		if origin is None:
 			origin = self.id
-		for c in self.server.clients.values():
+		for c in list(self.server.clients.values()):
 			if c is not self and c.authenticated:
 				c.send(origin=origin, **obj)
 

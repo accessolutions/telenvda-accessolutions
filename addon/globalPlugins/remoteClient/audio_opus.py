@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -197,6 +198,7 @@ class OpusEncoder:
 		self.frame_bytes = FRAME_SAMPLES * channels * 2
 		self._library = _load_library()
 		self._handle: Any = None
+		self._lock = threading.Lock()
 		error = ctypes.c_int(0)
 		handle = self._library.opus_encoder_create(
 			sample_rate,
@@ -228,27 +230,31 @@ class OpusEncoder:
 
 	def encode(self, pcm: bytes | bytearray | memoryview) -> bytes:
 		data = _pcm_bytes(pcm, self.frame_bytes)
-		if self._handle is None:
-			raise OpusError(OPUS_INVALID_STATE)
-		input_type = ctypes.c_int16 * (self.frame_bytes // 2)
-		output_type = ctypes.c_ubyte * MAX_PACKET_BYTES
-		input_buffer = input_type.from_buffer_copy(data)
-		output_buffer = output_type()
-		result = self._library.opus_encode(
-			self._handle,
-			input_buffer,
-			self.frame_samples,
-			output_buffer,
-			MAX_PACKET_BYTES,
-		)
-		_check_result(self._library, result)
-		return bytes(output_buffer[:result])
+		# The lock keeps close() from destroying the native encoder while opus_encode is
+		# running on another thread (use-after-free -> crash).
+		with self._lock:
+			if self._handle is None:
+				raise OpusError(OPUS_INVALID_STATE)
+			input_type = ctypes.c_int16 * (self.frame_bytes // 2)
+			output_type = ctypes.c_ubyte * MAX_PACKET_BYTES
+			input_buffer = input_type.from_buffer_copy(data)
+			output_buffer = output_type()
+			result = self._library.opus_encode(
+				self._handle,
+				input_buffer,
+				self.frame_samples,
+				output_buffer,
+				MAX_PACKET_BYTES,
+			)
+			_check_result(self._library, result)
+			return bytes(output_buffer[:result])
 
 	def close(self) -> None:
-		if self._handle is None:
-			return
-		handle, self._handle = self._handle, None
-		self._library.opus_encoder_destroy(handle)
+		with self._lock:
+			if self._handle is None:
+				return
+			handle, self._handle = self._handle, None
+			self._library.opus_encoder_destroy(handle)
 
 	def __enter__(self) -> OpusEncoder:
 		return self
@@ -275,6 +281,7 @@ class OpusDecoder:
 		self.frame_bytes = FRAME_SAMPLES * channels * 2
 		self._library = _load_library()
 		self._handle: Any = None
+		self._lock = threading.Lock()
 		error = ctypes.c_int(0)
 		handle = self._library.opus_decoder_create(sample_rate, channels, ctypes.byref(error))
 		if not handle:
@@ -299,36 +306,40 @@ class OpusDecoder:
 		data = None if packet is None else bytes(packet)
 		if data is not None and (not data or len(data) > MAX_PACKET_BYTES):
 			raise ValueError("Opus packet must be between 1 and 4000 bytes")
-		if self._handle is None:
-			raise OpusError(OPUS_INVALID_STATE)
-		packet_buffer = None
-		packet_length = 0
-		if data is not None:
-			packet_type = ctypes.c_ubyte * len(data)
-			packet_buffer = packet_type.from_buffer_copy(data)
-			packet_length = len(data)
-		output_type = ctypes.c_int16 * (self.frame_samples * self.channels)
-		output_buffer = output_type()
-		result = self._library.opus_decode(
-			self._handle,
-			packet_buffer,
-			packet_length,
-			output_buffer,
-			self.frame_samples,
-			0,
-		)
-		_check_result(self._library, result)
-		output_bytes = result * self.channels * ctypes.sizeof(ctypes.c_int16)
-		return ctypes.string_at(ctypes.addressof(output_buffer), output_bytes)
+		# The lock keeps close() from destroying the native decoder while opus_decode is
+		# running on another thread (use-after-free -> crash).
+		with self._lock:
+			if self._handle is None:
+				raise OpusError(OPUS_INVALID_STATE)
+			packet_buffer = None
+			packet_length = 0
+			if data is not None:
+				packet_type = ctypes.c_ubyte * len(data)
+				packet_buffer = packet_type.from_buffer_copy(data)
+				packet_length = len(data)
+			output_type = ctypes.c_int16 * (self.frame_samples * self.channels)
+			output_buffer = output_type()
+			result = self._library.opus_decode(
+				self._handle,
+				packet_buffer,
+				packet_length,
+				output_buffer,
+				self.frame_samples,
+				0,
+			)
+			_check_result(self._library, result)
+			output_bytes = result * self.channels * ctypes.sizeof(ctypes.c_int16)
+			return ctypes.string_at(ctypes.addressof(output_buffer), output_bytes)
 
 	def decode_lost(self) -> bytes:
 		return self.decode(None)
 
 	def close(self) -> None:
-		if self._handle is None:
-			return
-		handle, self._handle = self._handle, None
-		self._library.opus_decoder_destroy(handle)
+		with self._lock:
+			if self._handle is None:
+				return
+			handle, self._handle = self._handle, None
+			self._library.opus_decoder_destroy(handle)
 
 	def __enter__(self) -> OpusDecoder:
 		return self

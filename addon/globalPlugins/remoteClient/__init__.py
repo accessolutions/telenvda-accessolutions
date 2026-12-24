@@ -96,6 +96,10 @@ logger = logging.getLogger(__name__)
 # Keep the monitor's default maximum delay aligned with the 30-day inactivity timeout.
 _INACTIVITY_MONITOR_MAX_DELAY_SECONDS = 30 * 24 * 60 * 60
 _INACTIVITY_MONITOR_IDLE_DELAY_SECONDS = 60
+# wx.CallLater stores the delay in a C int field of milliseconds, so a single timer may
+# not exceed ~24.8 days (INT32_MAX ms) without raising OverflowError. Each timer is capped
+# below that and _check_inactivity re-arms until the real deadline is reached.
+_INACTIVITY_MONITOR_MAX_TIMER_SECONDS = 24 * 60 * 60
 
 _SW_SHOW = 5
 _SW_RESTORE = 9
@@ -511,6 +515,7 @@ class GlobalPlugin(_GlobalPlugin):
 			delay = _INACTIVITY_MONITOR_IDLE_DELAY_SECONDS
 		else:
 			delay = max(1, min(remaining, _INACTIVITY_MONITOR_MAX_DELAY_SECONDS))
+		delay = min(delay, _INACTIVITY_MONITOR_MAX_TIMER_SECONDS)
 		self._inactivity_timer = wx.CallLater(int(delay * 1000), self._check_inactivity)
 
 	def restart_inactivity_monitor(self):

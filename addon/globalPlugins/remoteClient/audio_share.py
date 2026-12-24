@@ -99,6 +99,8 @@ _MAX_QUEUED_MESSAGES = 20
 #: A program that starts playing has to be picked up quickly, but enumerating the
 #: audio sessions of the system is not free either.
 _REFRESH_INTERVAL = 2.0
+#: How many times a dead capture is restarted before giving up for this session.
+_MAX_CAPTURE_RESTARTS = 3
 
 #: Longest list of application names accepted from a peer.
 _MAX_EXCLUSIONS = 200
@@ -196,6 +198,8 @@ class AudioShareManager:
 		self._pending = []
 		#: Applications heard during this session, by executable name.
 		self._sounding = {}
+		#: Per-source restart attempts after a capture died, to bound retries.
+		self._restart_counts = {}
 		#: Applications the other computer says it is playing, on the listening side.
 		self._remote_sounding = []
 		callbacks = transport.callback_manager
@@ -310,6 +314,7 @@ class AudioShareManager:
 	def _start_capture(self, excluded):
 		self._excluded = set(excluded)
 		self._sounding = {}
+		self._restart_counts = {}
 		self._pending = []
 		self._send_sequence = 0
 		if self.codec == audio_protocol.CODEC_OPUS:
@@ -342,13 +347,16 @@ class AudioShareManager:
 		self._stop_refresh.set()
 		self._refresh = None
 		self._pending = []
+		# Stop the mixer (the producer that calls encoder.encode) before destroying the
+		# encoder, so no encode can still be running on the mixer thread when the native
+		# encoder is freed.
+		mixer, self._mixer = self._mixer, None
+		if mixer is not None:
+			mixer.stop()
 		encoder, self._opus_encoder = self._opus_encoder, None
 		self._bitrate_controller = None
 		if encoder is not None:
 			encoder.close()
-		mixer, self._mixer = self._mixer, None
-		if mixer is not None:
-			mixer.stop()
 
 	def _on_mixed_block(self, block):
 		"""Gather the mixed sound and send it once there is enough to be worth a message.
@@ -473,6 +481,14 @@ class AudioShareManager:
 		if mixer is None:
 			return
 		before = sorted(set(self._sounding.values()))
+		# A capture that died on its own (e.g. its audio device was invalidated) is dropped
+		# here so the loop below recreates it, up to a few attempts, instead of leaving it
+		# silently stopped for the rest of the session.
+		for pid in mixer.drop_dead():
+			self._sounding.pop(pid, None)
+			self._restart_counts[pid] = self._restart_counts.get(pid, 0) + 1
+			if self._restart_counts[pid] == _MAX_CAPTURE_RESTARTS + 1:
+				logger.warning("Giving up on a sound source after %d restart attempts", _MAX_CAPTURE_RESTARTS)
 		own = audio_capture.own_process_tree_root()
 		wanted = {}
 		found = []
@@ -489,6 +505,8 @@ class AudioShareManager:
 			self._sounding.pop(pid, None)
 		for pid, name in wanted.items():
 			if pid in running:
+				continue
+			if self._restart_counts.get(pid, 0) > _MAX_CAPTURE_RESTARTS:
 				continue
 			mixer.add(pid, lambda on_block, pid=pid: audio_capture.ProcessCapture(pid, on_block))
 			self._sounding[pid] = name

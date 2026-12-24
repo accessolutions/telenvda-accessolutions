@@ -396,6 +396,12 @@ class _Capture:
 		thread = self._thread
 		return thread is not None and thread.is_alive()
 
+	@property
+	def dead(self):
+		"""True once the capture has run and stopped on its own (not merely not started yet)."""
+		thread = self._thread
+		return self.failure is not None or (thread is not None and not thread.is_alive())
+
 	def start(self):
 		if self.running:
 			return
@@ -493,7 +499,9 @@ class _Capture:
 					break
 				result = get_buffer(capture, byref(data), byref(frames), byref(flags), None, None)
 				if result != _S_OK and result != _AUDCLNT_S_NO_SINGLE_PROCESS:
-					return
+					# Raise instead of returning so _run records the failure and logs it: a bare
+					# return would stop this capture silently (e.g. on device invalidation).
+					raise OSError("IAudioCaptureClient::GetBuffer failed (0x%08X)" % (result & 0xFFFFFFFF))
 				count = frames.value
 				if count:
 					if flags.value & _AUDCLNT_BUFFERFLAGS_SILENT:
@@ -649,6 +657,19 @@ class Mixer:
 			return False
 		source.capture.stop()
 		return True
+
+	def drop_dead(self):
+		"""Remove sources whose capture has stopped on its own, returning their keys."""
+		dead = []
+		with self._lock:
+			for key, source in list(self._sources.items()):
+				capture = source.capture
+				if capture is not None and capture.dead:
+					del self._sources[key]
+					dead.append(key)
+		for key in dead:
+			logger.warning("The capture of source %r stopped and will be restarted", key)
+		return set(dead)
 
 	def start(self):
 		if self._thread is not None:

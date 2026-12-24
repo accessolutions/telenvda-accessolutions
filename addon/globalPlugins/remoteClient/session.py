@@ -192,6 +192,7 @@ class SlaveSession(RemoteSession):
 			self.handle_mouse,
 		)
 		self._remote_console_executor = None
+		self._remote_console_run_lock = threading.Lock()
 		self.transport.callback_manager.register_callback(
 			"msg_" + remote_console.MESSAGE_EXEC,
 			self.handle_remote_exec,
@@ -220,34 +221,55 @@ class SlaveSession(RemoteSession):
 		return_data = bool(return_data)
 		if self._remote_console_executor is None:
 			self._remote_console_executor = remote_console.Executor({"__name__": "__telenvda_remote__"})
-		try:
-			result = remote_console.call_on_main(
-				wx.CallAfter,
-				lambda: self._remote_console_executor.run(code, max_chars, return_data),
-				timeout,
-			)
-		except remote_console.MainCallTimeout as error:
-			if error.started:
-				message = "Le code n'a pas fini en %g secondes. Il continue de tourner dans NVDA." % timeout
-			else:
-				message = "NVDA était occupé pendant %g secondes. Le code n'a pas été exécuté." % timeout
-			result = {
-				"stdout": "",
-				"value": None,
-				"data": None,
-				"truncated": False,
-				"exception": {"type": "Timeout", "message": message, "traceback": message},
-			}
-		except Exception as error:
-			log.exception("Remote console execution failed")
-			result = {
-				"stdout": "",
-				"value": None,
-				"data": None,
-				"truncated": False,
-				"exception": {"type": type(error).__name__, "message": str(error), "traceback": repr(error)},
-			}
-		self.transport.send(type=remote_console.MESSAGE_RESULT, request_id=request_id, result=result)
+		executor = self._remote_console_executor
+		transport = self.transport
+
+		# handle_remote_exec runs on the main (wx) thread, because the callback manager
+		# marshals every message handler through wx.CallAfter. The code must run on the
+		# main thread to touch NVDA, but the bounded wait must not: waiting here would
+		# block the very event loop that is supposed to run the code (deadlock until the
+		# timeout). So the wait and the reply are pushed onto a background thread, and
+		# only the exec itself is marshalled back to the main thread by call_on_main.
+		def worker():
+			with self._remote_console_run_lock:
+				try:
+					result = remote_console.call_on_main(
+						wx.CallAfter,
+						lambda: executor.run(code, max_chars, return_data),
+						timeout,
+					)
+				except remote_console.MainCallTimeout as error:
+					if error.started:
+						message = (
+							"Le code n'a pas fini en %g secondes. Il continue de tourner dans NVDA." % timeout
+						)
+					else:
+						message = (
+							"NVDA était occupé pendant %g secondes. Le code n'a pas été exécuté." % timeout
+						)
+					result = {
+						"stdout": "",
+						"value": None,
+						"data": None,
+						"truncated": False,
+						"exception": {"type": "Timeout", "message": message, "traceback": message},
+					}
+				except Exception as error:
+					log.exception("Remote console execution failed")
+					result = {
+						"stdout": "",
+						"value": None,
+						"data": None,
+						"truncated": False,
+						"exception": {
+							"type": type(error).__name__,
+							"message": str(error),
+							"traceback": repr(error),
+						},
+					}
+			transport.send(type=remote_console.MESSAGE_RESULT, request_id=request_id, result=result)
+
+		threading.Thread(target=worker, name="TeleNVDA remote console", daemon=True).start()
 
 	def handle_mouse(self, **kwargs):
 		"""A master is driving the mouse of this slave: record it as remote control activity."""

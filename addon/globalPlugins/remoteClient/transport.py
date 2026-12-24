@@ -273,6 +273,13 @@ class TCPTransport(Transport):
 				except socket.error:
 					self.buffer = b""
 					break
+				except Exception:
+					# A malformed or undecryptable frame must not escape the read loop:
+					# that would skip the disconnect and cleanup below, leaking the socket
+					# and the send thread while the UI still believes it is connected.
+					log.exception("Error handling incoming data; dropping the connection")
+					self.buffer = b""
+					break
 		self.connected = False
 		self.connected_event.clear()
 		self._fire(TransportEvents.DISCONNECTED)
@@ -738,9 +745,15 @@ class WebSocketTransport(TCPTransport):
 				break
 			if isinstance(data, str):
 				data = data.encode("utf-8")
-			for line in data.splitlines():
-				if line:
-					self.parse(line)
+			try:
+				for line in data.splitlines():
+					if line:
+						self.parse(line)
+			except Exception:
+				# A malformed or undecryptable frame must not escape the loop and skip
+				# the disconnect and cleanup below.
+				log.exception("Error parsing incoming data; dropping the connection")
+				break
 		self.connected = False
 		self.connected_event.clear()
 		self._fire(TransportEvents.DISCONNECTED)
