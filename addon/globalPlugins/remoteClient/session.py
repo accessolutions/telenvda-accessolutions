@@ -20,7 +20,9 @@ from . import file_transfer
 from . import screen_share
 from . import mouse_control
 from . import remote_keyboard
+from . import remote_console
 from . import RelayTransport
+import threading
 
 try:
 	# The remote sound is the newest and the least essential of the features. A
@@ -189,6 +191,63 @@ class SlaveSession(RemoteSession):
 			"msg_" + mouse_control.MESSAGE_TYPE,
 			self.handle_mouse,
 		)
+		self._remote_console_executor = None
+		self.transport.callback_manager.register_callback(
+			"msg_" + remote_console.MESSAGE_EXEC,
+			self.handle_remote_exec,
+		)
+
+	def _remote_console_allowed(self):
+		"""N'accepte le code distant que sur une connexion chiffrée par mot de passe."""
+		return bool(getattr(self.transport, "encryption_key", ""))
+
+	def handle_remote_exec(
+		self,
+		request_id=None,
+		code=None,
+		timeout=5.0,
+		max_chars=None,
+		return_data=False,
+		origin=None,
+		**kwargs,
+	):
+		if not self._remote_console_allowed() or not isinstance(code, str) or not isinstance(request_id, str):
+			return
+		configuration.record_activity()
+		timeout = remote_console.clamp_timeout(timeout)
+		if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 0:
+			max_chars = remote_console.DEFAULT_MAX_CHARS
+		return_data = bool(return_data)
+		if self._remote_console_executor is None:
+			self._remote_console_executor = remote_console.Executor({"__name__": "__telenvda_remote__"})
+		try:
+			result = remote_console.call_on_main(
+				wx.CallAfter,
+				lambda: self._remote_console_executor.run(code, max_chars, return_data),
+				timeout,
+			)
+		except remote_console.MainCallTimeout as error:
+			if error.started:
+				message = "Le code n'a pas fini en %g secondes. Il continue de tourner dans NVDA." % timeout
+			else:
+				message = "NVDA était occupé pendant %g secondes. Le code n'a pas été exécuté." % timeout
+			result = {
+				"stdout": "",
+				"value": None,
+				"data": None,
+				"truncated": False,
+				"exception": {"type": "Timeout", "message": message, "traceback": message},
+			}
+		except Exception as error:
+			log.exception("Remote console execution failed")
+			result = {
+				"stdout": "",
+				"value": None,
+				"data": None,
+				"truncated": False,
+				"exception": {"type": type(error).__name__, "message": str(error), "traceback": repr(error)},
+			}
+		self.transport.send(type=remote_console.MESSAGE_RESULT, request_id=request_id, result=result)
 
 	def handle_mouse(self, **kwargs):
 		"""A master is driving the mouse of this slave: record it as remote control activity."""
@@ -483,10 +542,57 @@ class MasterSession(RemoteSession):
 			TransportEvents.CLOSING,
 			self.handle_transport_closing,
 		)
+		self._remote_console_pending = {}
+		self._remote_console_lock = threading.Lock()
+		self.transport.callback_manager.register_callback(
+			"msg_" + remote_console.MESSAGE_RESULT,
+			self.handle_remote_console_result,
+		)
+
+	def remote_console_available(self):
+		"""Le code distant n'est possible que sur une connexion chiffrée par mot de passe."""
+		return bool(getattr(self.transport, "encryption_key", ""))
+
+	def remote_console_start(self, code, timeout=5.0, max_chars=None, return_data=False):
+		"""Envoie du code au poste contrôlé et renvoie un numéro de ticket (ne bloque pas)."""
+		if not self.remote_console_available():
+			raise RuntimeError("La connexion n'est pas chiffrée par mot de passe.")
+		if max_chars is None:
+			max_chars = remote_console.DEFAULT_MAX_CHARS
+		request_id = uuid.uuid4().hex
+		with self._remote_console_lock:
+			self._remote_console_pending[request_id] = None
+		self.transport.send(
+			type=remote_console.MESSAGE_EXEC,
+			request_id=request_id,
+			code=code,
+			timeout=remote_console.clamp_timeout(timeout),
+			max_chars=max_chars,
+			return_data=bool(return_data),
+		)
+		return request_id
+
+	def handle_remote_console_result(self, request_id=None, result=None, origin=None, **kwargs):
+		if not isinstance(request_id, str):
+			return
+		with self._remote_console_lock:
+			if request_id in self._remote_console_pending:
+				self._remote_console_pending[request_id] = result if isinstance(result, dict) else {}
+
+	def remote_console_poll(self, request_id):
+		"""Renvoie le résultat du ticket, ou None s'il n'est pas encore revenu."""
+		with self._remote_console_lock:
+			return self._remote_console_pending.get(request_id)
+
+	def remote_console_forget(self, request_id):
+		with self._remote_console_lock:
+			self._remote_console_pending.pop(request_id, None)
 
 	def handle_transport_closing(self):
 		self._reset_remote_keyboard()
 		self.mouse_sender.stop()
+		with self._remote_console_lock:
+			self._remote_console_pending.clear()
 
 	def handle_set_clipboard_text(self, text=None, **kwargs):
 		"""A clipboard push may actually carry a screenshot from a standard NVDA Remote."""

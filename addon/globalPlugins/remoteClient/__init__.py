@@ -1206,6 +1206,31 @@ class GlobalPlugin(_GlobalPlugin):
 		self._switch_to_remote_control(gesture)
 		self.screen_share_took_control = True
 
+	def remote_console_available(self):
+		"""Le poste contrôlé peut exécuter du code (connexion chiffrée par mot de passe)."""
+		return bool(
+			self.master_session is not None
+			and self._is_master_connected()
+			and self._remote_slave_available()
+			and self.master_session.remote_console_available(),
+		)
+
+	def remote_console_start(self, code, timeout=5.0, max_chars=None, return_data=False):
+		"""Envoie du code au poste contrôlé, renvoie un ticket. Lève si ce n'est pas possible."""
+		if not self.remote_console_available():
+			raise RuntimeError("Aucun poste contrôlé joignable sur une connexion chiffrée par mot de passe.")
+		return self.master_session.remote_console_start(code, timeout, max_chars, return_data)
+
+	def remote_console_poll(self, request_id):
+		"""Résultat du ticket, ou None tant que le poste contrôlé n'a pas répondu."""
+		session = self.master_session
+		return session.remote_console_poll(request_id) if session is not None else None
+
+	def remote_console_forget(self, request_id):
+		session = self.master_session
+		if session is not None:
+			session.remote_console_forget(request_id)
+
 	@script(
 		# Translators: toggle remote keyboard passthrough gesture description
 		_("Toggles whether remote keyboard input is interpreted by NVDA on the controlled computer"),
