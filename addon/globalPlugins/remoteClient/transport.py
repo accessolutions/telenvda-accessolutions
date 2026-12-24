@@ -168,6 +168,12 @@ class Transport:
 		self._fire(TransportEvents.CONNECTED)
 
 
+#: An inbound message is read up to its newline. A peer or relay that never sends one
+#: would otherwise make the buffer grow without bound (memory exhaustion). This ceiling
+#: is well above any legitimate message (a base64 file chunk, a screenshot).
+MAX_INBOUND_LINE_BYTES = 32 * 1024 * 1024
+
+
 class TCPTransport(Transport):
 	buffer: bytes
 	closed: bool
@@ -372,11 +378,23 @@ class TCPTransport(Transport):
 			return
 		if b"\n" not in data:
 			self.buffer += data
+			if len(self.buffer) > MAX_INBOUND_LINE_BYTES:
+				log.error(
+					"Inbound message exceeded %d bytes without a terminator; disconnecting",
+					MAX_INBOUND_LINE_BYTES,
+				)
+				self._disconnect()
 			return
 		while b"\n" in data:
 			line, sep, data = data.partition(b"\n")
 			self.parse(line)
 		self.buffer += data
+		if len(self.buffer) > MAX_INBOUND_LINE_BYTES:
+			log.error(
+				"Inbound message exceeded %d bytes without a terminator; disconnecting",
+				MAX_INBOUND_LINE_BYTES,
+			)
+			self._disconnect()
 
 	def parse(self, line, isDecrypted=False, origin=None):
 		obj = self.serializer.deserialize(line)
@@ -545,7 +563,9 @@ class TCPTransport(Transport):
 		"""Disconnect the transport due to an error, without closing the connector thread."""
 		if self.queue_thread is not None:
 			self.queue.put(None)
-			self.queue_thread.join()
+			# Bounded join: on a half-open link the send thread may be stuck in sendall, and
+			# this runs on NVDA's main thread. Closing the socket below unblocks it.
+			self.queue_thread.join(timeout=2)
 			self.queue_thread = None
 		clear_queue(self.queue)
 		if self.server_sock:
@@ -1227,7 +1247,19 @@ class HTTPSTransport(TCPTransport):
 			if accepted_through < batch[0].sequence - 1 or accepted_through > batch[-1].sequence:
 				self._stop_event.set()
 				return
+			previous_length = len(batch)
 			batch = [message for message in batch if message.sequence > accepted_through]
+			if len(batch) == previous_length:
+				# The relay accepted nothing new: back off instead of resending in a tight loop.
+				failures += 1
+				if failures >= 3:
+					log.warning("HTTPS relay is not accepting new messages")
+					self._stop_event.set()
+					return
+				if self._stop_event.wait(min(failures, 3)):
+					return
+			else:
+				failures = 0
 
 	def _send_acknowledgement(self):
 		received = self.last_received_sequence

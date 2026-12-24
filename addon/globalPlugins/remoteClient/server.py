@@ -17,6 +17,12 @@ import miniupnpc
 del sys.path[-1]
 
 
+#: A client that never sends a newline would make its buffer grow without bound
+#: (memory exhaustion), possibly before authenticating. This ceiling is far above any
+#: legitimate message.
+MAX_INBOUND_LINE_BYTES = 32 * 1024 * 1024
+
+
 class Server:
 	PING_TIME: int = 300
 	#: A client that has not sent a valid channel password within this many seconds is
@@ -207,6 +213,9 @@ class Client:
 		data = self.buffer + sock_data
 		if b"\n" not in data:
 			self.buffer = data
+			if len(self.buffer) > MAX_INBOUND_LINE_BYTES:
+				log.error("Client %s sent %d bytes without a terminator; closing", self.id, len(self.buffer))
+				self.close()
 			return
 		self.buffer = b""
 		while b"\n" in data:
@@ -223,6 +232,9 @@ class Client:
 				self.close()
 				return
 		self.buffer += data
+		if len(self.buffer) > MAX_INBOUND_LINE_BYTES:
+			log.error("Client %s sent %d bytes without a terminator; closing", self.id, len(self.buffer))
+			self.close()
 
 	def parse(self, line):
 		parsed = json.loads(line)
