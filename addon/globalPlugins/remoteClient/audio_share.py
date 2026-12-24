@@ -198,6 +198,8 @@ class AudioShareManager:
 		self._pending = []
 		#: Applications heard during this session, by executable name.
 		self._sounding = {}
+		#: Guards _sounding, mutated both by the source-following thread and the main thread.
+		self._sounding_lock = threading.Lock()
 		#: Per-source restart attempts after a capture died, to bound retries.
 		self._restart_counts = {}
 		#: Applications the other computer says it is playing, on the listening side.
@@ -510,16 +512,21 @@ class AudioShareManager:
 			except Exception:
 				logger.exception("Unable to watch the whole-device capture")
 
+	def _sounding_names(self):
+		with self._sounding_lock:
+			return sorted(set(self._sounding.values()))
+
 	def _refresh_sources(self):
 		mixer = self._mixer
 		if mixer is None:
 			return
-		before = sorted(set(self._sounding.values()))
+		before = self._sounding_names()
 		# A capture that died on its own (e.g. its audio device was invalidated) is dropped
 		# here so the loop below recreates it, up to a few attempts, instead of leaving it
 		# silently stopped for the rest of the session.
 		for pid in mixer.drop_dead():
-			self._sounding.pop(pid, None)
+			with self._sounding_lock:
+				self._sounding.pop(pid, None)
 			self._restart_counts[pid] = self._restart_counts.get(pid, 0) + 1
 			if self._restart_counts[pid] == _MAX_CAPTURE_RESTARTS + 1:
 				logger.warning("Giving up on a sound source after %d restart attempts", _MAX_CAPTURE_RESTARTS)
@@ -536,14 +543,18 @@ class AudioShareManager:
 		running = mixer.keys
 		for pid in running - set(wanted):
 			mixer.remove(pid)
-			self._sounding.pop(pid, None)
+			with self._sounding_lock:
+				self._sounding.pop(pid, None)
 		for pid, name in wanted.items():
 			if pid in running:
+				# Still captured and wanted: it is healthy, so forget its past restart attempts.
+				self._restart_counts.pop(pid, None)
 				continue
 			if self._restart_counts.get(pid, 0) > _MAX_CAPTURE_RESTARTS:
 				continue
 			mixer.add(pid, lambda on_block, pid=pid: audio_capture.ProcessCapture(pid, on_block))
-			self._sounding[pid] = name
+			with self._sounding_lock:
+				self._sounding[pid] = name
 		logger.debug(
 			"Remote audio, applications holding a sound session: %s ; captured: %s",
 			", ".join(sorted(set(found))) or "none",
@@ -556,11 +567,14 @@ class AudioShareManager:
 		mixer = self._mixer
 		if mixer is None:
 			return
-		before = sorted(set(self._sounding.values()))
-		for pid, name in list(self._sounding.items()):
+		before = self._sounding_names()
+		with self._sounding_lock:
+			items = list(self._sounding.items())
+		for pid, name in items:
 			if name in self._excluded:
 				mixer.remove(pid)
-				self._sounding.pop(pid, None)
+				with self._sounding_lock:
+					self._sounding.pop(pid, None)
 		self._announce_sources(before)
 
 	def _announce_sources(self, before):
@@ -569,7 +583,7 @@ class AudioShareManager:
 		Without this the other end would have nothing to offer but a list of names typed
 		by hand, and no way of knowing that a program it never heard of started playing.
 		"""
-		names = sorted(set(self._sounding.values()))
+		names = self._sounding_names()
 		if names == before:
 			return
 		logger.info(

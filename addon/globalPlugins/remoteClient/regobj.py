@@ -357,7 +357,10 @@ class Key(object):
 		try:
 			return self.hkey == key.hkey
 		except AttributeError:
-			False
+			return False
+
+	def __hash__(self):
+		return hash(self.hkey)
 
 	def __str__(self):
 		return "<regobj Key '%s'>" % (self.path,)

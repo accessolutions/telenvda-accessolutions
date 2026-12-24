@@ -328,12 +328,13 @@ class Client:
 		except Exception:
 			self.close()
 
-	def send_to_others(self, origin=None, **obj):
-		if origin is None:
-			origin = self.id
+	def send_to_others(self, origin=None, clients=None, client=None, **obj):
+		# origin, clients and client are set by the server, never taken from the sender:
+		# capturing them here (and not forwarding them) stops a client from impersonating
+		# another participant of the channel.
 		for c in list(self.server.clients.values()):
 			if c is not self and c.authenticated:
-				c.send(origin=origin, **obj)
+				c.send(origin=self.id, **obj)
 
 
 @dataclass

@@ -3,11 +3,14 @@
 import datetime
 import json
 import os
+import threading
 
 import globalVars
 
 
 LOG_FILENAME = "teleNVDA-connectivity.log"
+#: Guards concurrent appends: several diagnostic tests may run on their own threads.
+_write_lock = threading.Lock()
 
 
 def log_path():
@@ -20,5 +23,6 @@ def write_result(result):
 		"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
 		**result,
 	}
-	with open(log_path(), "a", encoding="utf-8") as stream:
-		stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+	with _write_lock:
+		with open(log_path(), "a", encoding="utf-8") as stream:
+			stream.write(json.dumps(entry, ensure_ascii=False) + "\n")

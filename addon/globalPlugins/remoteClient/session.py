@@ -812,7 +812,7 @@ class MasterSession(RemoteSession):
 		self._reset_remote_keyboard()
 
 	def handle_channel_joined(self, channel=None, clients=None, origin=None, **kwargs):
-		if clients is None:
+		if not isinstance(clients, list):
 			clients = []
 		self.slaves.clear()
 		self._reset_remote_keyboard()
@@ -826,7 +826,7 @@ class MasterSession(RemoteSession):
 		if not self.patch_callbacks_added:
 			self.add_patch_callbacks()
 			self.patch_callbacks_added = True
-		if isinstance(client, dict) and client.get("connection_type") == "slave":
+		if isinstance(client, dict) and "id" in client and client.get("connection_type") == "slave":
 			self.slaves[client["id"]]["active"] = True
 			self._reset_remote_keyboard()
 			self.slave_state_known = True
@@ -836,7 +836,7 @@ class MasterSession(RemoteSession):
 
 	def handle_client_disconnected(self, client=None, **kwargs):
 		if isinstance(client, dict) and client.get("connection_type") == "slave":
-			self.slaves.pop(client["id"], None)
+			self.slaves.pop(client.get("id"), None)
 			self._reset_remote_keyboard()
 			self.slave_state_known = True
 		if not self.has_slaves():
