@@ -74,6 +74,7 @@ from . import proxy_utils
 from . import remote_keyboard
 from . import serializer
 from . import server
+from . import session_log
 from . import traffic_log
 from . import updater
 from . import url_handler
@@ -229,6 +230,8 @@ class GlobalPlugin(_GlobalPlugin):
 		self.mouse_hook_thread = None
 		self.mouse_hook = None
 		self.sending_keys = False
+		# Measures each connection as controlling computer for the session journal.
+		self.session_tracker = session_log.SessionTracker()
 		# Whether keyboard control was taken by starting a screen sharing session, so that
 		# ending that session gives the keyboard back rather than leaving it stranded.
 		self.screen_share_took_control = False
@@ -866,6 +869,13 @@ class GlobalPlugin(_GlobalPlugin):
 			self.on_connectivity_test_item,
 			self.connectivity_test_item,
 		)
+		# Translators: Item in TeleNVDA submenu listing the sessions of the last 30 days.
+		self.session_journal_item = self.menu.Append(
+			wx.ID_ANY,
+			_("Session &journal..."),
+			_("Sessions of the last 30 days, with the time spent on the controlled computer"),
+		)
+		gui.mainFrame.sysTrayIcon.Bind(wx.EVT_MENU, self.on_session_journal_item, self.session_journal_item)
 		# Translators: Menu item in TeleNVDA submenu to send Control+Alt+Delete to the remote computer.
 		self.send_ctrl_alt_del_item = self.menu.Append(
 			wx.ID_ANY,
@@ -958,6 +968,7 @@ class GlobalPlugin(_GlobalPlugin):
 		if post_secureDesktopStateChange:
 			post_secureDesktopStateChange.unregister(self.onSecureDesktopChange)
 		configuration.flush_activity()
+		self.session_tracker.stop()
 		try:
 			addon = addonHandler.getCodeAddon()
 			if getattr(addon, "isPendingDisable", False):
@@ -1016,6 +1027,9 @@ class GlobalPlugin(_GlobalPlugin):
 		self.menu.Remove(self.connectivity_test_item.Id)
 		self.connectivity_test_item.Destroy()
 		self.connectivity_test_item = None
+		self.menu.Remove(self.session_journal_item.Id)
+		self.session_journal_item.Destroy()
+		self.session_journal_item = None
 		self.menu.Remove(self.send_ctrl_alt_del_item.Id)
 		self.send_ctrl_alt_del_item.Destroy()
 		self.send_ctrl_alt_del_item = None
@@ -1477,6 +1491,12 @@ class GlobalPlugin(_GlobalPlugin):
 		dlg.Destroy()
 		evt.Skip()
 
+	def on_session_journal_item(self, evt):
+		dlg = dialogs.SessionJournalDialog(gui.mainFrame)
+		dlg.ShowModal()
+		dlg.Destroy()
+		evt.Skip()
+
 	def on_screenshot_item(self, evt):
 		self._screenshot("native")
 		evt.Skip()
@@ -1619,6 +1639,7 @@ class GlobalPlugin(_GlobalPlugin):
 		if release_keys:
 			self._release_remote_keys()
 		self.sending_keys = False
+		self.session_tracker.set_remote(False)
 		self.screen_share_took_control = False
 		if self.master_session is not None:
 			self.set_receiving_braille(False)
@@ -1633,7 +1654,11 @@ class GlobalPlugin(_GlobalPlugin):
 				ctypes.windll.user32.PostThreadMessageW(self.hook_thread.ident, WM_QUIT, 0, 0)
 				self.hook_thread.join(timeout=2)
 				self.hook_thread = None
-		if configuration.get_config()["ui"]["mute_when_controlling_local_machine"] and not self.muted:
+		if (
+			configuration.get_config()["ui"]["mute_when_controlling_local_machine"]
+			and not self.muted
+			and self.local_machine is not None
+		):
 			self.local_machine.is_muted = True
 		self.muted = False
 		return was_sending_keys
@@ -1645,6 +1670,11 @@ class GlobalPlugin(_GlobalPlugin):
 		self.master_session = None
 
 	def disconnecting_as_master(self):
+		self.session_tracker.stop()
+		# The CLOSING event runs through wx.CallAfter: when NVDA stops or reloads
+		# its plugins, it arrives after terminate() has released local_machine.
+		if self._terminated or self.local_machine is None:
+			return
 		if self.menu:
 			if not self.menu.FindItemById(self.connect_item.Id):
 				self.menu.Insert(0, self.connect_item)
@@ -1865,6 +1895,7 @@ class GlobalPlugin(_GlobalPlugin):
 			else "tcp",
 		)
 		configuration.write_key_to_config(self.master_transport.channel)
+		self.session_tracker.start(self._session_journal_computer())
 		if not self.menu.FindItemById(self.disconnect_item.Id):
 			self.menu.Insert(0, self.disconnect_item)
 		if self.menu.FindItemById(self.connect_item.Id):
@@ -1894,6 +1925,20 @@ class GlobalPlugin(_GlobalPlugin):
 		cues.connected()
 		if configuration.get_config()["ui"]["mute_when_controlling_local_machine"] and not self.sending_keys:
 			self.local_machine.is_muted = True
+
+	def _session_journal_computer(self):
+		"""Name the reached computer in the session journal: relay and key."""
+		transport = self.master_transport
+		host = ""
+		address = getattr(transport, "address", None)
+		if isinstance(address, (tuple, list)) and address:
+			host = str(address[0])
+		elif address:
+			host = str(address)
+		channel = getattr(transport, "channel", "") or ""
+		if host and channel:
+			return f"{channel} ({host})"
+		return channel or host
 
 	def on_disconnected_as_master(self):
 		if self.master_disconnect_requested:
@@ -2679,6 +2724,7 @@ class GlobalPlugin(_GlobalPlugin):
 	def _switch_to_remote_control(self, gesture):
 		"""Start sending the local keyboard to the controlled computer."""
 		self.sending_keys = True
+		self.session_tracker.set_remote(True)
 		self.set_receiving_braille(True)
 		if buildVersion.version_year == 2022 and buildVersion.version_major == 4:
 			security.postSessionLockStateChanged.register(self.onSessionLockStateChange)

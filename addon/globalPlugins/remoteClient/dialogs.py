@@ -1642,6 +1642,147 @@ class AudioSourcesDialog(wx.Dialog):
 		]
 
 
+class SessionJournalDialog(wx.Dialog):
+	"""List the sessions opened from this computer during the last 30 days."""
+
+	def __init__(self, parent):
+		super().__init__(
+			parent,
+			# Translators: title of the dialog listing the remote sessions of the last 30 days
+			title=_("Session journal"),
+			style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+		)
+		from . import session_log
+
+		self._session_log = session_log
+		main_sizer = wx.BoxSizer(wx.VERTICAL)
+		self.summary = wx.StaticText(self, wx.ID_ANY, label="")
+		main_sizer.Add(self.summary, 0, wx.EXPAND | wx.ALL, 10)
+		self.sessions = wx.ListCtrl(
+			self,
+			wx.ID_ANY,
+			style=wx.LC_REPORT | wx.LC_SINGLE_SEL,
+			size=(760, 300),
+		)
+		columns = (
+			# Translators: column of the session journal: day of the session
+			_("Date"),
+			# Translators: column of the session journal: time the session started
+			_("Start"),
+			# Translators: column of the session journal: time the session ended
+			_("End"),
+			# Translators: column of the session journal: the computer that was reached
+			_("Computer"),
+			# Translators: column of the session journal: time spent controlling the other computer
+			_("On the controlled computer"),
+			# Translators: column of the session journal: time connected while staying on the local computer
+			_("On the local computer"),
+			# Translators: column of the session journal: whole duration of the session
+			_("Total"),
+		)
+		for index, title in enumerate(columns):
+			self.sessions.InsertColumn(index, title)
+		# Translators: label of the list of sessions in the session journal
+		self.sessions.SetLabel(_("Sessions"))
+		main_sizer.Add(self.sessions, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+		buttons = wx.BoxSizer(wx.HORIZONTAL)
+		# Translators: button copying the session journal to the clipboard
+		self.copy = wx.Button(self, wx.ID_ANY, label=_("&Copy the journal"))
+		self.copy.Bind(wx.EVT_BUTTON, self.on_copy)
+		buttons.Add(self.copy, 0, wx.RIGHT, 5)
+		# Translators: button erasing every session of the session journal
+		self.clear = wx.Button(self, wx.ID_ANY, label=_("&Erase the journal..."))
+		self.clear.Bind(wx.EVT_BUTTON, self.on_clear)
+		buttons.Add(self.clear, 0, wx.RIGHT, 5)
+		close = wx.Button(self, wx.ID_CLOSE)
+		close.Bind(wx.EVT_BUTTON, lambda evt: self.Close())
+		buttons.Add(close, 0)
+		self.SetEscapeId(wx.ID_CLOSE)
+		main_sizer.Add(buttons, 0, wx.ALIGN_RIGHT | wx.ALL, 10)
+		self.SetSizerAndFit(main_sizer)
+		self._fill()
+		self.sessions.SetFocus()
+
+	def _rows(self):
+		session_log = self._session_log
+		rows = []
+		for entry in self._entries:
+			start = session_log._parse(entry.get("start"))
+			end = session_log._parse(entry.get("end"))
+			remote = entry.get("remote_seconds", 0) or 0
+			local = entry.get("local_seconds", 0) or 0
+			rows.append(
+				(
+					start.strftime("%d/%m/%Y") if start else "",
+					start.strftime("%H:%M") if start else "",
+					end.strftime("%H:%M") if end else "",
+					entry.get("computer", ""),
+					session_log.format_duration(remote),
+					session_log.format_duration(local),
+					session_log.format_duration(remote + local),
+				),
+			)
+		return rows
+
+	def _summary_text(self):
+		remote, local = self._session_log.totals(self._entries)
+		return _(
+			# Translators: summary at the top of the session journal
+			"Sessions in the last 30 days: {count}. On the controlled computer: {remote}. "
+			"On the local computer: {local}. Total: {total}.",
+		).format(
+			count=len(self._entries),
+			remote=self._session_log.format_duration(remote),
+			local=self._session_log.format_duration(local),
+			total=self._session_log.format_duration(remote + local),
+		)
+
+	def _fill(self):
+		self._entries = self._session_log.load()
+		self.sessions.DeleteAllItems()
+		for row in self._rows():
+			index = self.sessions.InsertItem(self.sessions.GetItemCount(), row[0])
+			for column, value in enumerate(row[1:], start=1):
+				self.sessions.SetItem(index, column, value)
+		if self._entries:
+			self.sessions.Select(0)
+			self.sessions.Focus(0)
+		for column in range(self.sessions.GetColumnCount()):
+			self.sessions.SetColumnWidth(column, wx.LIST_AUTOSIZE_USEHEADER)
+		self.summary.SetLabel(self._summary_text())
+		self.copy.Enable(bool(self._entries))
+		self.clear.Enable(bool(self._entries))
+		self.Layout()
+
+	def on_copy(self, evt):
+		columns = [
+			self.sessions.GetColumn(index).GetText() for index in range(self.sessions.GetColumnCount())
+		]
+		lines = [self._summary_text(), "\t".join(columns)]
+		lines.extend("\t".join(row) for row in self._rows())
+		import api
+
+		if api.copyToClip("\r\n".join(lines)):
+			import ui
+
+			# Translators: presented when the session journal has been copied to the clipboard
+			ui.message(_("Journal copied to the clipboard"))
+
+	def on_clear(self, evt):
+		answer = gui.messageBox(
+			# Translators: confirmation before erasing the session journal
+			_("Erase every session of the journal?"),
+			# Translators: title of the confirmation before erasing the session journal
+			_("Session journal"),
+			wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+			self,
+		)
+		if answer == wx.YES:
+			self._session_log.clear()
+			self._fill()
+			self.sessions.SetFocus()
+
+
 class CertificateUnauthorizedDialog(wx.MessageDialog):
 	def __init__(self, parent, fingerprint=None):
 		# Translators: A title bar of a window presented when an attempt has been made to connect with a server with unauthorized certificate.

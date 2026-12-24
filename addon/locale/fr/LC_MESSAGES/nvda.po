@@ -1845,6 +1845,54 @@ msgstr "Le serveur de contrôle ne répond pas en WebSocket. TeleNVDA essaie le 
 msgid "Connected over %s. TeleNVDA will use it from now on."
 msgstr "Connecté en %s. TeleNVDA l'utilisera désormais."
 
+msgid "Session &journal..."
+msgstr "&Journal des sessions..."
+
+msgid "Sessions of the last 30 days, with the time spent on the controlled computer"
+msgstr "Sessions des 30 derniers jours, avec le temps passé sur l'ordinateur contrôlé"
+
+msgid "Session journal"
+msgstr "Journal des sessions"
+
+msgid "Date"
+msgstr "Date"
+
+msgid "Start"
+msgstr "Début"
+
+msgid "End"
+msgstr "Fin"
+
+msgid "Computer"
+msgstr "Ordinateur"
+
+msgid "On the controlled computer"
+msgstr "Sur l'ordinateur contrôlé"
+
+msgid "On the local computer"
+msgstr "Sur l'ordinateur local"
+
+msgid "Total"
+msgstr "Total"
+
+msgid "Sessions"
+msgstr "Sessions"
+
+msgid "&Copy the journal"
+msgstr "&Copier le journal"
+
+msgid "&Erase the journal..."
+msgstr "&Effacer le journal..."
+
+msgid "Sessions in the last 30 days: {count}. On the controlled computer: {remote}. On the local computer: {local}. Total: {total}."
+msgstr "Sessions des 30 derniers jours : {count}. Sur l'ordinateur contrôlé : {remote}. Sur l'ordinateur local : {local}. Total : {total}."
+
+msgid "Journal copied to the clipboard"
+msgstr "Journal copié dans le presse-papiers"
+
+msgid "Erase every session of the journal?"
+msgstr "Effacer toutes les sessions du journal ?"
+
 #~ msgid ""
 #~ "The remote computer is no longer connected. Control returned to local "
 #~ "machine."
