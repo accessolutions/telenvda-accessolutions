@@ -134,8 +134,16 @@ class Player:
 	def start(self):
 		if self._running:
 			return
+		# Open the sound card here rather than inside the thread, so a failure is raised to
+		# the caller and spoken, instead of leaving the sound silently never playing.
+		player = _open_player(channels=self.channels, samples_per_sec=self.samples_per_sec)
 		self._running = True
-		self._thread = threading.Thread(target=self._run, name="remote_audio_playback", daemon=True)
+		self._thread = threading.Thread(
+			target=self._run,
+			args=(player,),
+			name="remote_audio_playback",
+			daemon=True,
+		)
 		self._thread.start()
 
 	def feed(self, block):
@@ -177,14 +185,7 @@ class Player:
 		if thread is not None and thread is not threading.current_thread():
 			thread.join(timeout=2.0)
 
-	def _run(self):
-		player = None
-		try:
-			player = _open_player(channels=self.channels, samples_per_sec=self.samples_per_sec)
-		except Exception:
-			logger.exception("Unable to open the sound card to play the remote sound")
-			self._running = False
-			return
+	def _run(self, player):
 		try:
 			while self._running:
 				if not self._buffer.wait_for_prebuffer(timeout=0.5):
