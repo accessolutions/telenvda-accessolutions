@@ -26,9 +26,16 @@ import os
 import sys
 
 sys.path.append(os.path.dirname(__file__))
-import miniupnpc
-
-del sys.path[-1]
+try:
+	import miniupnpc
+except Exception:
+	# A missing or incompatible binary must not take the whole dialogs module (hence the
+	# entire add-on UI) down with it: only UPnP is then unavailable.
+	miniupnpc = None
+	log.warning("miniupnpc could not be imported; UPnP will be unavailable", exc_info=True)
+finally:
+	if sys.path and sys.path[-1] == os.path.dirname(__file__):
+		del sys.path[-1]
 
 
 WX_VERSION = int(wx.version()[0])
@@ -658,6 +665,9 @@ class ServerPanel(wx.Panel):
 					pass
 
 	def on_get_IP_success(self, data):
+		if not isinstance(data, dict) or not {"host", "port", "open"} <= set(data):
+			log.error("Malformed portcheck response: %r", data)
+			return
 		ip = data["host"]
 		port = data["port"]
 		is_open = data["open"]
