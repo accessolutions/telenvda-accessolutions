@@ -37,6 +37,9 @@ class COPYDATASTRUCT(ctypes.Structure):
 PCOPYDATASTRUCT = ctypes.POINTER(COPYDATASTRUCT)
 
 MSGFLT_ALLOW = 1
+#: A WM_COPYDATA URL far larger than any real nvdaremote:// link is refused, so a local
+#: process cannot make us allocate and parse an arbitrarily large string.
+MAX_URL_CHARS = 64 * 1024
 
 #: Name of the nvdaHelperLocal function pointer NVDA uses to deliver nvdaremote:// URLs.
 #: It only exists on NVDA 2025.1 and later, which is when Remote Access became built in.
@@ -90,12 +93,19 @@ class URLHandlerWindow(windowUtils.CustomWindow):
 		length = int(message_data.cbData) // ctypes.sizeof(ctypes.c_wchar)
 		if length <= 0:
 			return
+		if length > MAX_URL_CHARS:
+			log.warning("Ignoring an oversized WM_COPYDATA URL (%d characters)", length)
+			return
 		try:
 			url = ctypes.wstring_at(message_data.lpData, length)
 		except (ValueError, OSError):
 			return
 		url = url.split("\x00", 1)[0]
-		_handle_url(url, self.callback)
+		try:
+			_handle_url(url, self.callback)
+		except Exception:
+			# A window procedure must never let an exception escape.
+			log.exception("Could not handle an incoming URL")
 
 
 def _handle_url_from_nvda(url):

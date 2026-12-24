@@ -43,12 +43,19 @@ class KeyboardHook:
 			ctypes.windll.kernel32.GetModuleHandleW(None),
 			0,
 		)
+		if not self.handle:
+			# Raise on a failed install, like MouseHook, instead of running a dead hook
+			# whose callbacks never fire: the key capture would fail with no trace.
+			raise ctypes.WinError()
 
 	def register_callback(self, callback):
 		self.callbacks.append(callback)
 
 	def unregister_callback(self, callback):
-		self.callbacks.remove(callback)
+		try:
+			self.callbacks.remove(callback)
+		except ValueError:
+			pass
 
 	def keyboard_proc(self, code, wParam, lParam):
 		if code < 0 or code != HC_ACTION:

@@ -357,18 +357,23 @@ class SlaveSession(RemoteSession):
 		)
 
 	def handle_client_connected(self, client=None, **kwargs):
+		if not isinstance(client, dict) or "id" not in client:
+			# client_joined is exchanged even in password mode, straight from the relay:
+			# a malformed one must not raise on the main thread.
+			log.warning("Ignoring a malformed client_connected message: %r", client)
+			return
 		self.patcher.patch()
 		if not self.patch_callbacks_added:
 			self.add_patch_callbacks()
 			self.patch_callbacks_added = True
 		cues.client_connected()
-		if client["connection_type"] == "master":
+		if client.get("connection_type") == "master":
 			self.remote_keyboard_passthrough.reset()
 			self.masters[client["id"]]["active"] = True
 		self.client_count += 1
 
 	def handle_channel_joined(self, channel=None, clients=None, origin=None, **kwargs):
-		if clients is None:
+		if not isinstance(clients, list):
 			clients = []
 		self.masters.clear()
 		self.remote_keyboard_passthrough.reset()
@@ -412,6 +417,10 @@ class SlaveSession(RemoteSession):
 	def handle_braille_info(self, name=None, numCells=0, origin=None, **kwargs):
 		if not self.masters.get(origin):
 			return
+		try:
+			numCells = int(numCells)
+		except (TypeError, ValueError):
+			numCells = 0
 		self.masters[origin]["braille_name"] = name
 		self.masters[origin]["braille_numCells"] = numCells
 		self.set_display_size()

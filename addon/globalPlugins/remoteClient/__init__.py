@@ -2350,13 +2350,19 @@ class GlobalPlugin(_GlobalPlugin):
 
 	def hook(self):
 		log.debug("Hook thread start")
-		keyhook = keyboard_hook.KeyboardHook()
-		keyhook.register_callback(self.hook_callback)
-		msg = ctypes.wintypes.MSG()
-		while ctypes.windll.user32.GetMessageW(ctypes.byref(msg), None, 0, 0):
-			pass
-		log.debug("Hook thread end")
-		keyhook.free()
+		try:
+			keyhook = keyboard_hook.KeyboardHook()
+		except Exception:
+			log.exception("Could not install the keyboard hook; keys will not be forwarded")
+			return
+		try:
+			keyhook.register_callback(self.hook_callback)
+			msg = ctypes.wintypes.MSG()
+			while ctypes.windll.user32.GetMessageW(ctypes.byref(msg), None, 0, 0):
+				pass
+		finally:
+			log.debug("Hook thread end")
+			keyhook.free()
 
 	def hook_callback(self, **kwargs):
 		self.keep_awake.notify_local_input()

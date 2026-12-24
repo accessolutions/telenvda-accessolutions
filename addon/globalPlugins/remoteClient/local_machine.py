@@ -1,4 +1,5 @@
 import os
+import sys
 import globalVars
 import wx
 from . import braille_compat
@@ -76,10 +77,48 @@ class LocalMachine:
 		"""Instructed by remote machine to play a wave file."""
 		if self.is_muted:
 			return
+		if not self._is_trusted_wave_path(fileName):
+			log.warning("Refusing to play a wave outside the trusted directories: %r", fileName)
+			return
 		if os.path.exists(fileName):
 			# ignore async / asynchronous from kwargs:
 			# playWaveFile should play asynchronously from TeleNVDA.
 			nvwave.playWaveFile(fileName=fileName, asynchronous=True)
+
+	def _is_trusted_wave_path(self, fileName):
+		"""True only for a local file inside NVDA's app or configuration directory.
+
+		The name comes from the peer. A UNC path (\\\\host\\share\\x.wav) would make
+		os.path.exists open an SMB connection and leak an NTLM authentication towards the
+		attacker; an arbitrary local path could read any file. Legitimate waves are sent
+		relative to %appdir% or %configpath%, so restricting to those roots is enough.
+		"""
+		if not isinstance(fileName, str) or not fileName:
+			return False
+		try:
+			resolved = os.path.realpath(fileName)
+		except OSError:
+			return False
+		roots = []
+		try:
+			roots.append(os.path.realpath(globalVars.appArgs.configPath))
+		except OSError:
+			pass
+		try:
+			appdir = (
+				sys.prefix if hasattr(sys, "frozen") else os.path.dirname(sys.modules["__main__"].__file__)
+			)
+			roots.append(os.path.realpath(appdir))
+		except (OSError, AttributeError, KeyError):
+			pass
+		for root in roots:
+			try:
+				if os.path.commonpath([resolved, root]) == root:
+					return True
+			except ValueError:
+				# Different drives, or a UNC path: commonpath raises. Not trusted.
+				continue
+		return False
 
 	def beep(self, hz, length, left, right, **kwargs):
 		if self.is_muted:
@@ -222,7 +261,13 @@ class LocalMachine:
 			else:
 				wx.CallAfter(input.scroll_mouse, delta, bool(h), position[0], position[1])
 
+	#: A pasted clipboard larger than this (characters) coming from the peer is refused.
+	_MAX_CLIPBOARD_CHARS = 10 * 1024 * 1024
+
 	def set_clipboard_text(self, text, **kwargs):
+		if not isinstance(text, str) or len(text) > self._MAX_CLIPBOARD_CHARS:
+			log.warning("Ignoring an invalid or oversized clipboard update from the peer")
+			return
 		cues.clipboard_received()
 		ui.message(_("Clipboard updated"))
 		api.copyToClip(text=text)
@@ -393,7 +438,12 @@ class LocalMachine:
 		)
 		if fd.ShowModal() == wx.ID_OK:
 			try:
-				file_content = base64.b64decode(content.encode("utf-8"))
+				if (
+					not isinstance(content, str)
+					or len(content) > 4 * ((file_transfer.LEGACY_MAX_FILE_SIZE + 2) // 3) + 4
+				):
+					raise ValueError("the received file is invalid or too large")
+				file_content = base64.b64decode(content.encode("ascii"), validate=True)
 				with open(fd.GetPath(), "wb") as f:
 					f.write(file_content)
 				cues.clipboard_received()

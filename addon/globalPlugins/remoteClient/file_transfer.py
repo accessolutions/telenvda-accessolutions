@@ -418,7 +418,22 @@ class _IncomingTransfer:
 			# Translators: Message reported when a received file was corrupted during the transfer.
 			ui.message(_("The file transfer failed because data was lost."))
 			return
-		self._stream.write(decoded)
+		if self._received + len(decoded) > self.size:
+			# A peer that keeps sending past the announced size would otherwise fill the disk:
+			# the size is only re-checked at the very end today.
+			logger.error("Received more data than the announced %d bytes", self.size)
+			self.abort("too_large")
+			# Translators: Message reported when a received file was corrupted during the transfer.
+			ui.message(_("The file transfer failed because data was lost."))
+			return
+		try:
+			self._stream.write(decoded)
+		except OSError:
+			logger.exception("Unable to write a received chunk to disk")
+			self.abort("write_error")
+			# Translators: Message reported when a received file could not be written to disk.
+			ui.message(_("The file transfer failed because the file could not be saved."))
+			return
 		self._checksum.update(decoded)
 		self._received += len(decoded)
 		self._expected_index += 1
