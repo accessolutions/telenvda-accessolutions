@@ -451,16 +451,39 @@ def _migrate_proxy_mode(config):
 	return True
 
 
+def _set_aside_unreadable_config(path):
+	"""Best-effort rename of a corrupt configuration file, so a fresh one can be written."""
+	if readonly:
+		return
+	try:
+		if os.path.exists(path):
+			os.replace(path, path + ".corrupt")
+	except OSError:
+		log.warning("Could not set the unreadable configuration file aside", exc_info=True)
+
+
 def get_config():
 	global _config
 	if not _config:
 		path = os.path.abspath(os.path.join(globalVars.appArgs.configPath, CONFIG_FILE_NAME))
-		_config = configobj.ConfigObj(
-			infile=path,
-			configspec=configspec,
-			default_encoding="utf8",
-			create_empty=not readonly,
-		)
+		try:
+			_config = configobj.ConfigObj(
+				infile=path,
+				configspec=configspec,
+				default_encoding="utf8",
+				create_empty=not readonly,
+			)
+		except configobj.ConfigObjError:
+			# A corrupt file would otherwise make every access to the configuration fail,
+			# so the whole add-on UI becomes unreachable. Set it aside and start fresh.
+			log.warning("The configuration file %s is unreadable; using a fresh one", path, exc_info=True)
+			_set_aside_unreadable_config(path)
+			_config = configobj.ConfigObj(
+				configspec=configspec,
+				default_encoding="utf8",
+				create_empty=not readonly,
+			)
+			_config.filename = path
 		val = validate.Validator()
 		_config.validate(val, copy=True)
 		migrated = _migrate_proxy_mode(_config)

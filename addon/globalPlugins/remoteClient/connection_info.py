@@ -25,7 +25,12 @@ class ConnectionInfo:
 		parsed_url = urlparse(url)
 		parsed_query = parse_qs(parsed_url.query)
 		hostname = parsed_url.hostname
-		port = parsed_url.port
+		try:
+			port = parsed_url.port
+		except ValueError:
+			# urlparse raises for a non-numeric or out-of-range port; report it like any
+			# other malformed URL rather than letting it escape the caller's handler.
+			raise URLParsingError("Invalid port provided")
 		key = parsed_query.get("key", [""])[0]
 		encryption_key = parsed_query.get("encryption_key", [""])[0]
 		mode = parsed_query.get("mode", [""])[0].lower()
