@@ -15,6 +15,9 @@ MAX_HEADER_BYTES = 65536
 SOCKS_TYPES = ("socks4", "socks4a", "socks5", "socks5h")
 
 _BODY_CHUNK_BYTES = 4096
+#: A rejected CONNECT body is only read to clear the socket for the next attempt; a
+#: hostile or broken proxy must never make that read go on without end.
+_MAX_DRAIN_BYTES = 1024 * 1024
 
 
 class ProxyTunnelError(OSError):
@@ -82,15 +85,60 @@ def drain_response_body(sock, headers):
 	error page returned with a 407 has to be read before the next CONNECT.
 	Otherwise it would be parsed as the status line of the next response.
 	"""
+	if "chunked" in headers.get("transfer-encoding", "").lower():
+		_drain_chunked_body(sock)
+		return
 	try:
 		remaining = int(headers.get("content-length", 0))
 	except (TypeError, ValueError):
 		return
+	remaining = min(remaining, _MAX_DRAIN_BYTES)
 	while remaining > 0:
 		chunk = sock.recv(min(_BODY_CHUNK_BYTES, remaining))
 		if not chunk:
 			return
 		remaining -= len(chunk)
+
+
+def _drain_chunked_body(sock):
+	"""Read a chunked body off the socket so the next response starts clean."""
+	drained = 0
+	while drained < _MAX_DRAIN_BYTES:
+		size_line = _read_line(sock)
+		if size_line is None:
+			return
+		# A chunk size may carry extensions after a semicolon; only the hex size matters.
+		token = size_line.split(b";", 1)[0].strip()
+		try:
+			size = int(token, 16)
+		except ValueError:
+			return
+		if size == 0:
+			# Consume the trailer (header lines) up to the final blank line.
+			while True:
+				line = _read_line(sock)
+				if line is None or line == b"":
+					return
+		remaining = size + 2  # The chunk data is followed by its own CRLF.
+		while remaining > 0:
+			chunk = sock.recv(min(_BODY_CHUNK_BYTES, remaining))
+			if not chunk:
+				return
+			remaining -= len(chunk)
+			drained += len(chunk)
+
+
+def _read_line(sock):
+	"""Read one CRLF-terminated line (without the CRLF), or None if the socket closed."""
+	data = bytearray()
+	while not data.endswith(b"\r\n"):
+		if len(data) >= MAX_HEADER_BYTES:
+			return None
+		chunk = sock.recv(1)
+		if not chunk:
+			return None
+		data.extend(chunk)
+	return bytes(data[:-2])
 
 
 def open_socks_socket(settings, target_host, target_port, timeout):

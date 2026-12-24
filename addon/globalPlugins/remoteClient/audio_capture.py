@@ -409,6 +409,10 @@ class _Capture:
 		self._thread = threading.Thread(target=self._run, name="audio_capture", daemon=True)
 		self._thread.start()
 
+	def signal_stop(self):
+		"""Ask the capture thread to stop without waiting for it (see Mixer.stop)."""
+		self._stop.set()
+
 	def stop(self):
 		self._stop.set()
 		thread, self._thread = self._thread, None
@@ -647,7 +651,9 @@ class Mixer:
 			if key in self._sources:
 				return False
 			self._sources[key] = source
-		source.capture.start()
+			# Start under the lock so a remove() cannot pop the source between its
+			# insertion and its start, which would leak a running, unstoppable capture.
+			source.capture.start()
 		return True
 
 	def remove(self, key):
@@ -685,8 +691,11 @@ class Mixer:
 			thread.join(timeout=2.0)
 		with self._lock:
 			sources, self._sources = self._sources, {}
-		for source in sources.values():
-			source.capture.stop()
+		captures = [source.capture for source in sources.values() if source.capture is not None]
+		for capture in captures:
+			capture.signal_stop()
+		for capture in captures:
+			capture.stop()
 
 	def _run(self):
 		# The clock is followed rather than the elapsed time of each round, so that a
