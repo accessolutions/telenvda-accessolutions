@@ -225,6 +225,7 @@ class TCPTransport(Transport):
 			self.server_sock = self.create_outbound_socket(*self.address, insecure=self.insecure)
 			self.server_sock.connect(self.address)
 		except ssl.SSLCertVerificationError:
+			self._close_server_sock()
 			fingerprint = None
 			try:
 				tmp_con = self.create_outbound_socket(*self.address, insecure=True)
@@ -245,6 +246,7 @@ class TCPTransport(Transport):
 			self._fire(TransportEvents.CERTIFICATE_AUTHENTICATION_FAILED)
 			raise
 		except ssl.SSLError:
+			self._close_server_sock()
 			if self.send_alpn:
 				self.send_alpn = False
 				return self.run()
@@ -252,6 +254,7 @@ class TCPTransport(Transport):
 				self._fire(TransportEvents.CONNECTION_FAILED)
 				raise
 		except Exception:
+			self._close_server_sock()
 			self._fire(TransportEvents.CONNECTION_FAILED)
 			raise
 		self.transport_connected()
@@ -284,6 +287,16 @@ class TCPTransport(Transport):
 		self.connected_event.clear()
 		self._fire(TransportEvents.DISCONNECTED)
 		self._disconnect()
+
+	def _close_server_sock(self):
+		"""Drop the outbound socket of a failed attempt so it is not leaked."""
+		sock = self.server_sock
+		self.server_sock = None
+		if sock is not None:
+			try:
+				sock.close()
+			except OSError:
+				pass
 
 	def create_outbound_socket(self, host, port, insecure=False):
 		if host.lower().endswith(".onion"):
@@ -443,6 +456,16 @@ class TCPTransport(Transport):
 				with self.server_sock_lock:
 					self.server_sock.sendall(item)
 			except socket.error:
+				# The send side failed. Force the read loop to tear the connection down so
+				# the reconnector restarts, instead of silently dropping outgoing messages
+				# while the UI still believes it is connected.
+				log.debug("The send thread stopped on a socket error; dropping the connection")
+				sock = self.server_sock
+				if sock is not None:
+					try:
+						sock.shutdown(socket.SHUT_RDWR)
+					except OSError:
+						pass
 				return
 
 	def send(self, type, **kwargs):
@@ -760,8 +783,14 @@ class WebSocketTransport(TCPTransport):
 		self._disconnect()
 
 	def write(self, obj):
-		if self.connected and self.websocket is not None:
-			self.websocket.send(obj.decode("utf-8"))
+		websocket = self.websocket
+		if self.connected and websocket is not None:
+			try:
+				websocket.send(obj.decode("utf-8"))
+			except Exception:
+				# The reader thread may close the socket between the check and the send; let
+				# the read loop handle the disconnect instead of raising on the caller thread.
+				log.debug("Dropping an outgoing message: the WebSocket is closing", exc_info=True)
 
 	def _disconnect(self):
 		if self.websocket is not None:

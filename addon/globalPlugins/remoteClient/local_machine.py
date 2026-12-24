@@ -63,6 +63,8 @@ class LocalMachine:
 		self.is_muted = False
 		self.receiving_braille = False
 		self._cached_sizes = None
+		#: Keys the controller is currently holding down, released if the session drops.
+		self._held_keys = set()
 		if buildVersion.version_year >= 2023:
 			braille_compat.extension_point("decide_enabled").register(self.handle_decide_enabled)
 
@@ -157,6 +159,13 @@ class LocalMachine:
 		return not self.receiving_braille
 
 	def send_key(self, vk_code=None, extended=None, pressed=None, bypass_nvda=False, **kwargs):
+		# Remember which keys are held down so they can be released if the session ends
+		# while a key is pressed; otherwise it stays logically stuck on this computer.
+		if vk_code is not None:
+			if pressed:
+				self._held_keys.add((vk_code, extended, bypass_nvda))
+			else:
+				self._held_keys.discard((vk_code, extended, bypass_nvda))
 		wx.CallAfter(
 			input.send_key,
 			vk_code,
@@ -165,6 +174,12 @@ class LocalMachine:
 			pressed,
 			bypass_nvda,
 		)
+
+	def release_held_keys(self):
+		"""Release any key the controller was still holding when the session ended."""
+		held, self._held_keys = self._held_keys, set()
+		for vk_code, extended, bypass_nvda in held:
+			wx.CallAfter(input.send_key, vk_code, None, extended, False, bypass_nvda)
 
 	def send_mouse(self, t=None, x=None, y=None, b=None, d=None, h=False, **kwargs):
 		"""Apply one mouse event sent by the controlling computer.
@@ -378,10 +393,9 @@ class LocalMachine:
 		)
 		if fd.ShowModal() == wx.ID_OK:
 			try:
-				f = open(fd.GetPath(), "wb")
 				file_content = base64.b64decode(content.encode("utf-8"))
-				f.write(file_content)
-				f.close()
+				with open(fd.GetPath(), "wb") as f:
+					f.write(file_content)
 				cues.clipboard_received()
 				# Translators: message spoken when the file has been received successfully
 				ui.message(_("File received"))

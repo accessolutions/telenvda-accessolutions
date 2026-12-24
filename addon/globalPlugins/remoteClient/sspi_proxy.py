@@ -309,6 +309,14 @@ class SSPIProxyAuthenticator:
 			self._credential_acquired = False
 
 
+def _decode_challenge_token(token):
+	"""Decode a base64 proxy challenge, turning a malformed one into a clear error."""
+	try:
+		return base64.b64decode(token)
+	except ValueError as error:
+		raise SSPIProxyError("The proxy sent a malformed authentication token") from error
+
+
 def _select_proxy_challenge(value, mechanism):
 	if not value:
 		return None, None
@@ -325,14 +333,14 @@ def _select_proxy_challenge(value, mechanism):
 	preferred = "Negotiate" if mechanism == "negotiate" else "NTLM"
 	for scheme, token in matches:
 		if scheme.lower() == preferred.lower() and token:
-			return scheme, base64.b64decode(token)
+			return scheme, _decode_challenge_token(token)
 	for scheme, token in matches:
 		if scheme.lower() == preferred.lower():
 			return scheme, None
 	if mechanism == "negotiate":
 		for scheme, token in matches:
 			if scheme.lower() == "ntlm" and token:
-				return scheme, base64.b64decode(token)
+				return scheme, _decode_challenge_token(token)
 	return None, None
 
 

@@ -164,17 +164,22 @@ class _Mailbox:
 	def __init__(self):
 		self._lock = threading.Lock()
 		self._commands = []
+		self._next_index = 1
 
 	def post(self, command):
 		with self._lock:
 			if len(self._commands) >= MAX_PENDING:
 				logger.warning("The screen sharing page stopped collecting its commands")
 				return
-			self._commands.append((len(self._commands) + 1, command))
+			self._commands.append((self._next_index, command))
+			self._next_index += 1
 
 	def fetch(self, since):
 		with self._lock:
-			return [c for (i, c) in self._commands if i > since], len(self._commands)
+			# Drop everything the page has already collected so the queue cannot fill up and
+			# start dropping new commands during a long session.
+			self._commands = [(i, c) for (i, c) in self._commands if i > since]
+			return [c for (i, c) in self._commands], self._next_index - 1
 
 
 class LocalBridge:

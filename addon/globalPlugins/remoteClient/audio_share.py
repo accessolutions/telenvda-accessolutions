@@ -345,7 +345,11 @@ class AudioShareManager:
 
 	def _stop_capture(self):
 		self._stop_refresh.set()
-		self._refresh = None
+		# Join the source-following thread before dropping the mixer, so a stale thread
+		# cannot keep adding or removing sources on the next session's mixer.
+		refresh, self._refresh = self._refresh, None
+		if refresh is not None and refresh is not threading.current_thread():
+			refresh.join(timeout=_REFRESH_INTERVAL + 1.0)
 		self._pending = []
 		# Stop the mixer (the producer that calls encoder.encode) before destroying the
 		# encoder, so no encode can still be running on the mixer thread when the native

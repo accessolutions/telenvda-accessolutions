@@ -19,6 +19,9 @@ del sys.path[-1]
 
 class Server:
 	PING_TIME: int = 300
+	#: A client that has not sent a valid channel password within this many seconds is
+	#: dropped, so idle or stalled connections cannot pile up (e.g. a slowloris attempt).
+	AUTH_TIMEOUT: int = 20
 	running: bool = False
 	port: int
 	password: str
@@ -92,6 +95,11 @@ class Server:
 					client.handle_data()
 				except Exception:
 					log.exception("Unhandled error handling client data; dropping the client")
+					client.close()
+			now = time.monotonic()
+			for client in list(self.clients.values()):
+				if not client.authenticated and now - client.connected_at > self.AUTH_TIMEOUT:
+					log.info("Dropping client %s which did not authenticate in time", client.id)
 					client.close()
 			if time.monotonic() - self.last_ping_time >= self.PING_TIME:
 				if self.upnp:
@@ -169,6 +177,7 @@ class Client:
 		self.addr: str = self.socket.getpeername()[0]
 		self.buffer = b""
 		self.authenticated = False
+		self.connected_at = time.monotonic()
 		self.id = Client.id + 1
 		self.connection_type = None
 		self.protocol_version = 1

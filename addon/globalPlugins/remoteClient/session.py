@@ -389,6 +389,7 @@ class SlaveSession(RemoteSession):
 	def handle_transport_disconnected(self):
 		cues.client_connected()
 		self.remote_keyboard_passthrough.reset()
+		self.local_machine.release_held_keys()
 		self.patcher.unpatch()
 
 	def handle_client_disconnected(self, client=None, **kwargs):
@@ -397,6 +398,7 @@ class SlaveSession(RemoteSession):
 			self.masters.pop(client.get("id"), None)
 		if not self.masters:
 			self.remote_keyboard_passthrough.reset()
+			self.local_machine.release_held_keys()
 			self.patcher.unpatch()
 			self.mouse_receiver.reset()
 		self.client_count -= 1

@@ -631,11 +631,14 @@ class ServerPanel(wx.Panel):
 				upnp.selectigd()
 				upnp.addportmapping(port, "TCP", upnp.lanaddr, port, "TeleNVDA", "", 60)
 			except Exception as e:
-				self.on_get_IP_fail(e)
-				self.get_IP.Enable(True)
-				raise
-		temp_server = server.Server(port=port, password=None)
+				# This runs on a worker thread: every wx/GUI call must be marshalled to the
+				# main thread, or NVDA may freeze or crash.
+				wx.CallAfter(self.on_get_IP_fail, e)
+				wx.CallAfter(self.get_IP.Enable, True)
+				return
+		temp_server = None
 		try:
+			temp_server = server.Server(port=port, password=None)
 			Headers = {"User-Agent": "Mozilla/5.0 (Windows NT 6.1; Win64; x64)"}
 			p = request.Request(config["ui"]["portcheck"].format(port=port), headers=Headers, method="GET")
 			req = request.urlopen(p)
@@ -643,13 +646,16 @@ class ServerPanel(wx.Panel):
 			result = json.loads(data)
 			wx.CallAfter(self.on_get_IP_success, result)
 		except Exception as e:
-			self.on_get_IP_fail(e)
-			raise
+			wx.CallAfter(self.on_get_IP_fail, e)
 		finally:
-			temp_server.close()
-			self.get_IP.Enable(True)
+			if temp_server is not None:
+				temp_server.close()
+			wx.CallAfter(self.get_IP.Enable, True)
 			if UPNP:
-				upnp.deleteportmapping(port, "TCP")
+				try:
+					upnp.deleteportmapping(port, "TCP")
+				except Exception:
+					pass
 
 	def on_get_IP_success(self, data):
 		ip = data["host"]

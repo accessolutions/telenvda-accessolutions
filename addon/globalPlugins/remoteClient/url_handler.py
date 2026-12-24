@@ -84,9 +84,17 @@ class URLHandlerWindow(windowUtils.CustomWindow):
 	def windowProc(self, hwnd, msg, wParam, lParam):
 		if msg != WM_COPYDATA:
 			return
-		struct_pointer = lParam
-		message_data = ctypes.cast(struct_pointer, PCOPYDATASTRUCT)
-		url = ctypes.wstring_at(message_data.contents.lpData)
+		message_data = ctypes.cast(lParam, PCOPYDATASTRUCT).contents
+		# Bound the read by the declared byte length instead of trusting a NUL terminator,
+		# so a sender that omits one cannot make us read past the buffer.
+		length = int(message_data.cbData) // ctypes.sizeof(ctypes.c_wchar)
+		if length <= 0:
+			return
+		try:
+			url = ctypes.wstring_at(message_data.lpData, length)
+		except (ValueError, OSError):
+			return
+		url = url.split("\x00", 1)[0]
 		_handle_url(url, self.callback)
 
 

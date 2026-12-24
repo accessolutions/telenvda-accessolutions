@@ -6,6 +6,9 @@ import configobj
 from configobj import validate
 import globalVars
 from . import socket_utils
+from logging import getLogger
+
+log = getLogger("remoteClient.configuration")
 
 readonly = globalVars.appArgs.secure or globalVars.appArgs.launcher
 
@@ -465,8 +468,10 @@ def get_config():
 		if migrated and not readonly:
 			try:
 				_config.write()
-			except Exception:
-				pass
+			except OSError:
+				# Do not keep the migration silent: if it cannot be persisted it will be
+				# replayed at every start, which is worth a trace.
+				log.warning("Could not persist the migrated configuration", exc_info=True)
 	return _config
 
 
