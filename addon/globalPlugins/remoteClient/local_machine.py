@@ -95,28 +95,37 @@ class LocalMachine:
 		"""
 		if not isinstance(fileName, str) or not fileName:
 			return False
+		# Reject a UNC path (\\host\share, //host/share, any mix of slashes) and a device
+		# path (\\?\, \\.\) before touching the filesystem. os.path.realpath, like
+		# os.path.exists, would open an SMB connection on such a path and leak an NTLM
+		# authentication towards the attacker-controlled host. This must happen before any
+		# realpath call, not be left to commonpath afterwards.
+		if fileName[0] in "\\/" and fileName[1:2] in "\\/":
+			return False
 		try:
-			resolved = os.path.realpath(fileName)
+			resolved = os.path.normcase(os.path.realpath(fileName))
 		except OSError:
 			return False
 		roots = []
 		try:
-			roots.append(os.path.realpath(globalVars.appArgs.configPath))
+			roots.append(os.path.normcase(os.path.realpath(globalVars.appArgs.configPath)))
 		except OSError:
 			pass
 		try:
 			appdir = (
 				sys.prefix if hasattr(sys, "frozen") else os.path.dirname(sys.modules["__main__"].__file__)
 			)
-			roots.append(os.path.realpath(appdir))
+			roots.append(os.path.normcase(os.path.realpath(appdir)))
 		except (OSError, AttributeError, KeyError):
 			pass
 		for root in roots:
 			try:
+				# resolved and root are both normcase'd, so commonpath matches regardless of
+				# the case the peer used on a Windows (case-insensitive) file system.
 				if os.path.commonpath([resolved, root]) == root:
 					return True
 			except ValueError:
-				# Different drives, or a UNC path: commonpath raises. Not trusted.
+				# Different drives, or a UNC path which slipped through: commonpath raises.
 				continue
 		return False
 
